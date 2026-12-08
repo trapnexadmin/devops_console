@@ -83,7 +83,14 @@ test('upgrade v1, enroll, grant, inspect and revoke sources through the Team API
   await db.query('UPDATE opsdeck_read_slots SET expires_at=now() WHERE holder=$1',[leases[1]]);
   assert.ok(await store.claimReadSlot(workspace,'sample',leases[2],1000));
   await Promise.all(leases.map(holder=>store.releaseReadSlot(workspace,'sample',holder)));
-  const registry = await loadTargetRegistry(JSON.stringify({targets:[target,{...target,id:'other-target',workspace:other}]}));
+  const managed={id:'managed-reporting',workspace,environment:target.environment,label:'Managed reporting',
+    provider:'digitalocean',engine:'postgresql',resourceId:randomUUID(),tokenFile:'/run/secrets/fixture-do',
+    sourceTarget:target.id};
+  const registry = await loadTargetRegistry(JSON.stringify({
+    targets:[target,{...target,id:'other-target',workspace:other}],managedDatabases:[managed]
+  }));
+  let managedCalls=0;
+  let managedEndpoint=target.host;
   const calls = [];
   let gate;
   const adapter = async (config,secret,operation,input,{signal}) => {
@@ -96,7 +103,11 @@ test('upgrade v1, enroll, grant, inspect and revoke sources through the Team API
     if (gate) await new Promise(resolve=>{ gate(); signal.addEventListener('abort',resolve,{once:true}); });
     return {columns:['id'],rows:[[3]],hasMore:false,truncated:null};
   };
-  const handle = createTeamHandler({origin,store,vault,oidc:{},registry,sourceAdapters:{postgresql:adapter}});
+  const handle = createTeamHandler({origin,store,vault,oidc:{},registry,sourceAdapters:{postgresql:adapter},
+    managedDatabaseAdapters:{digitalocean:async ()=>{
+      managedCalls++;
+      return {status:'online',endpoints:[{host:managedEndpoint,port:target.port}],backups:{state:'available',items:[]}};
+    }}});
   const users = {};
   for (const r of ['owner','viewer']) {
     const id=randomUUID(),token=randomBytes(32).toString('base64url');
@@ -113,7 +124,23 @@ test('upgrade v1, enroll, grant, inspect and revoke sources through the Team API
   assert.equal((await call(base+'/connections').then(r=>r.json())).connections[0].id,droplet.id);
   const start = await call(path).then(r=>r.json());
   assert.deepEqual(start.targets.map(t=>t.id),['sample']);
-  const config = {targetId:'sample',password};
+  const managedList=base+'/managed-databases', managedDetail=managedList+'/'+managed.id;
+  assert.deepEqual((await call(managedList).then(r=>r.json())).databases.map(d=>d.id),[managed.id]);
+  assert.deepEqual((await call(managedList+'?environment=production').then(r=>r.json())).databases,[]);
+  assert.equal((await call(managedList+'?environment=invalid')).status,400);
+  assert.deepEqual((await call(managedList,'viewer').then(r=>r.json())).databases,[]);
+  assert.equal((await call(managedDetail,'viewer')).status,404);
+  assert.equal(managedCalls,0);
+  const entry=registry.managedDatabases.get(workspace+'/'+managed.id);
+  entry.readers.push(users.viewer.id);
+  assert.equal((await call(managedDetail.replace(workspace,other),'viewer')).status,404);
+  assert.equal((await call(managedDetail+'?environment=production','viewer')).status,404);
+  assert.equal((await call(managedDetail,'owner','POST',{})).status,405);
+  const initialManaged=await call(managedDetail,'viewer').then(r=>r.json());
+  assert.equal(initialManaged.database.sourceId,null);
+  assert.doesNotMatch(JSON.stringify(initialManaged),/warehouse\.example|endpoints|fixture-do|tokenFile/);
+  assert.equal((await call(base+'/search?q=Managed%20reporting','viewer').then(r=>r.json())).hits.length,1);
+    const config = {targetId:'sample',password};
   assert.equal((await call(path,'owner','POST',config,'https://elsewhere.example')).status,403);
   assert.equal((await call(path,'viewer','POST',config)).status,403);
   assert.equal((await call(path,'owner','POST',{...config,host:'other.example'})).status,400);
@@ -133,6 +160,10 @@ test('upgrade v1, enroll, grant, inspect and revoke sources through the Team API
   const access=source+'/access/'+users.viewer.id;
   assert.equal((await call(access,'owner','PUT',{level:'read'})).status,200);
   assert.equal((await call(source+'/metadata','viewer','POST',{})).status,200);
+  assert.equal((await call(managedDetail,'viewer').then(r=>r.json())).database.sourceId,id);
+  managedEndpoint='different.example';
+  assert.equal((await call(managedDetail,'viewer').then(r=>r.json())).database.sourceId,null);
+  managedEndpoint=target.host;
   assert.equal((await call(source+'/query','viewer','POST',sampleQuery)).status,403);
   assert.equal((await call(access,'owner','PUT',{level:'query'})).status,200);
   assert.equal((await call(source+'/query','viewer','POST',{...sampleQuery,object:'other.table'})).status,403);
@@ -147,6 +178,9 @@ test('upgrade v1, enroll, grant, inspect and revoke sources through the Team API
   await entered;
   assert.equal((await call(access,'owner','DELETE')).status,200);
   assert.equal((await pending).status,409);
+  assert.equal((await call(managedDetail,'viewer').then(r=>r.json())).database.sourceId,null);
+  entry.readers.length=0;
+  assert.equal((await call(managedDetail,'viewer')).status,404);
   gate=null;
   assert.equal((await call(source+'/query','viewer','POST',sampleQuery)).status,404);
   const events=(await db.query("SELECT action,object_id,details FROM opsdeck_audit_events WHERE action='source.query'")).rows;

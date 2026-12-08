@@ -4,7 +4,7 @@ OpsDeck will provide one signed-in workspace for DigitalOcean and AWS servers, d
 
 ## Verified baseline on 8 December 2026
 
-- **Deployed v0.5.** AWS run 15 verified the scanned image for `075c858` and received a healthy SSM deployment result. The control-plane migration applied versions 3 and 4 and granted the new table permissions to `ops_user`. [Deployment run](https://github.com/trapnexadmin/devops_console/actions/runs/48019514585) · [Monitoring runbook](deploy/monitoring.md)
+- **Deployed v0.6B.** AWS run 24 delivered the scanned image for `46e9acc` and passed the dashboard health checks. Migration run 23 applied migration 6 and verified the runtime grants as `ops_user` using SSM document version 2. [Deploy run](https://github.com/trapnexadmin/devops_console/actions/runs/48092134135) · [Migration run](https://github.com/trapnexadmin/devops_console/actions/runs/48091674682)
 - **Live entry point.** The production container starts `team/start.mjs`. The signed-in Team console is served from `/`, `/demo` redirects to it, and `/preview` contains the sample dashboard. The single-user EC2 discovery implementations in `worker/` and `server/local.mjs` have separate credentials and routes. [Docker entry point](Dockerfile) · [Team routes](team/http.mjs) · [Hosted and local entry points](README.md)
 - **Evidence still open.** A healthy dashboard deployment verifies the release path. Record real owner and viewer access to enrolled PostgreSQL, MongoDB and GitHub App targets, and finish the staging HTTP `200 → 502 → 200` incident exercise with EC2 and RDS evidence. Keep those outcomes separate from automated and mock test results. [Source acceptance guide](deploy/sources.md#use-and-verify) · [Incident acceptance guide](deploy/monitoring.md#acceptance-evidence)
 
@@ -79,3 +79,5 @@ The v0.6A server slice adds registered AWS read roles, regional EC2 inventory al
 - Keep native on-call, expanded provider services, and additional database engines as independent follow-on packages. Promote them when they have their own device or connected provider evidence.
 
 **v0.6B implementation status.** The first server-action slice adds the staging Operations page, operator capability grants, independent approval and separately credentialed dispatch for EC2 and Droplet start, stop and reboot. Remaining gates include live staging receipts, automatic outcome reconciliation, volume snapshots and costed create/resize previews. [Staging operations guide](deploy/operations.md)
+
+**v0.7 implementation status.** The first slice adds registered RDS PostgreSQL and DigitalOcean managed database inventory, live detail, read-only backup history, per-resource viewing and links to separately authorized data explorers. Remaining work includes live provider acceptance, approved backup creation and isolated restore, cluster changes, database grants and controlled row or document edits. [Managed database guide](deploy/managed-databases.md)

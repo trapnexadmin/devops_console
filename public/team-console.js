@@ -8,7 +8,7 @@ export const canAudit = role => ['owner','auditor'].includes(role);
 const descriptions = {
   overview:{ description:'Inventory, sources and deployment activity for the selected workspace.' },
   infrastructure:{ description:'EC2 instances and DigitalOcean Droplets by environment and connection.', permits:canBrowse },
-  databases:{ description:'Explore enrolled PostgreSQL and MongoDB sources with scoped read access.', permits:canBrowse },
+  databases:{ description:'Inspect managed databases and explore separately enrolled PostgreSQL and MongoDB sources.', permits:canBrowse },
   deployments:{ description:'Inspect GitHub Actions runs and job attempts for enrolled repositories.', permits:canBrowse },
   storage:{ description:'Volume and storage snapshot operations.', unavailable:'Storage is not connected to this workspace.' },
   monitoring:{ description:'Endpoint availability and response times.', permits:canBrowse },

@@ -10,6 +10,7 @@ import { environmentNames } from '../public/console-ui.js';
 import { monitoringActions } from './monitoring.mjs';
 
 import { operationActions } from './operations.mjs';
+import { managedDatabaseActions } from './managed-databases.mjs';
 
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const routePattern = new RegExp('^/team/api/workspaces/(' + uuid + ')(/.*)$');
@@ -17,6 +18,7 @@ const connectionPattern = new RegExp('^/connections/(' + uuid + ')(?:/(refresh|a
 const memberPattern = new RegExp('^/members/(' + uuid + ')$');
 const sourcePattern = new RegExp('^/sources/(' + uuid + ')(?:/(metadata|query|history|jobs|access)(?:/(' + uuid + '))?)?$');
 const alertPattern = new RegExp('^/alerts/(' + uuid + ')(?:/(acknowledge|assigned|noted|resolved))?$');
+const managedDatabasePattern = /^\/managed-databases(?:\/([a-z][a-z0-9-]{0,63}))?$/;
 const rulePattern = /^\/monitoring\/rules\/([a-z][a-z0-9-]{0,63})$/;
 const hash = token => createHash('sha256').update(token).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
@@ -37,6 +39,7 @@ const assets = {
   '/team-routes.js': ['team-routes.js','text/javascript; charset=utf-8'],
   '/team-inventory.js': ['team-inventory.js','text/javascript; charset=utf-8'],
   '/team-monitoring.js': ['team-monitoring.js','text/javascript; charset=utf-8'],
+  '/team-managed-databases.js': ['team-managed-databases.js','text/javascript; charset=utf-8'],
   '/team-sources.js': ['team-sources.js','text/javascript; charset=utf-8'],
   '/app.js': ['app.js','text/javascript; charset=utf-8'],
   '/connected.js': ['connected.js','text/javascript; charset=utf-8'],
@@ -92,11 +95,12 @@ function method(request, ...allowed) {
   if (!allowed.includes(request.method)) throw new TeamError(405,'This method is unavailable.');
 }
 export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, registry, sourceAdapters, listDroplets = providerInventory, listEc2,
-  onError = () => {} }) {
+  managedDatabaseAdapters, onError = () => {} }) {
   const connection = connectionActions(store,vault,listDroplets,registry?.awsInventory,listEc2);
   const operations = operationActions(store,registry?.operationGrants);
   const members = memberActions(store);
   const sources = sourceActions(store,vault,registry,sourceAdapters);
+  const managedDatabases = managedDatabaseActions(store,registry,sources,managedDatabaseAdapters);
   const monitoring = monitoringActions(store,registry?.monitors);
   const sessionName = (secure ? '__Host-' : '') + 'opsdeck_session';
   const loginName = (secure ? '__Host-' : '') + 'opsdeck_login';
@@ -192,6 +196,15 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
       if (![15,60,240].includes(minutes)) throw new TeamError(400,'Choose an incident range of 15, 60 or 240 minutes.');
       return json(await monitoring.detail(actor,workspace,environment,match[1],minutes));
     }
+    const managed = path.match(managedDatabasePattern);
+    if (managed) {
+      method(request,'GET');
+      const environment = params.get('environment') ?? 'all';
+      if (!Object.hasOwn(environmentNames,environment)) throw new TeamError(400,'Choose a valid environment.');
+      const ctx = {actor,workspace,signal:request.signal,reauthenticate:() => authenticate(request)};
+      return json(managed[1] ? await managedDatabases.detail(ctx,environment,managed[1]) :
+        await managedDatabases.list(ctx,environment));
+    }
     if (path === '/search') {
       method(request,'GET');
       const query = (params.get('q') ?? '').trim().toLowerCase();
@@ -199,13 +212,19 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
       if (query.length < 2 || query.length > 80 || !Object.hasOwn(environmentNames,environment)) {
         throw new TeamError(400,'Search with 2–80 characters and a valid environment.');
       }
-      const [connections, catalog] = await Promise.all([connection.list(actor,workspace),sources.list({actor,workspace})]);
+      const [connections,catalog,{databases}] = await Promise.all([
+        connection.list(actor,workspace),sources.list({actor,workspace}),managedDatabases.list({actor,workspace},environment)
+      ]);
       const hits = [];
       const add = (label,detail,href) => {
         if (hits.length < 20 && (String(label)+' '+detail).toLowerCase().includes(query)) hits.push({label,detail,href});
       };
       for (const item of catalog.sources.filter(source => inEnvironment(source,environment))) {
         add(item.label,item.provider+' · '+item.environment,'#/sources/'+workspace+'/'+item.id);
+      }
+      for (const item of databases) {
+        add(item.label,(item.provider==='rds'?'AWS RDS':'DigitalOcean')+' managed database · '+item.environment,
+          '#/databases/'+workspace+'/'+item.id);
       }
       for (const item of connections.filter(row => inEnvironment(row,environment))) {
         const href = '#/infrastructure/'+item.id;
