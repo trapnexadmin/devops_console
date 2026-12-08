@@ -11,7 +11,7 @@ import { monitoringActions } from './monitoring.mjs';
 
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const routePattern = new RegExp('^/team/api/workspaces/(' + uuid + ')(/.*)$');
-const connectionPattern = new RegExp('^/connections/(' + uuid + ')(?:/(refresh|access)(?:/(' + uuid + '))?)?$');
+const connectionPattern = new RegExp('^/connections/(' + uuid + ')(?:/(refresh|access|server-access)(?:/(' + uuid + '))?)?$');
 const memberPattern = new RegExp('^/members/(' + uuid + ')$');
 const sourcePattern = new RegExp('^/sources/(' + uuid + ')(?:/(metadata|query|history|jobs|access)(?:/(' + uuid + '))?)?$');
 const alertPattern = new RegExp('^/alerts/(' + uuid + ')(?:/(acknowledge|assigned|noted|resolved))?$');
@@ -61,7 +61,7 @@ function tokenCookie(request, name) {
   const value = cookieValue(request,name);
   return /^[A-Za-z0-9_-]{43}$/.test(value || '') ? value : null;
 }
-async function readJson(request) {
+async function readJson(request, maxBytes = 8192) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') || '')) {
     throw new TeamError(415,'Send JSON.');
   }
@@ -74,7 +74,7 @@ async function readJson(request) {
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > 8192) throw new TeamError(413,'Request body is too large.');
+      if (length > maxBytes) throw new TeamError(413,'Request body is too large.');
       parts.push(value);
     }
   } finally {
@@ -89,9 +89,9 @@ async function readJson(request) {
 function method(request, ...allowed) {
   if (!allowed.includes(request.method)) throw new TeamError(405,'This method is unavailable.');
 }
-export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, registry, sourceAdapters, listDroplets = providerInventory,
+export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, registry, sourceAdapters, listDroplets = providerInventory, listEc2,
   onError = () => {} }) {
-  const connection = connectionActions(store,vault,listDroplets);
+  const connection = connectionActions(store,vault,listDroplets,registry?.awsInventory,listEc2);
   const members = memberActions(store);
   const sources = sourceActions(store,vault,registry,sourceAdapters);
   const monitoring = monitoringActions(store,registry?.monitors);
@@ -206,9 +206,9 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
       }
       for (const item of connections.filter(row => inEnvironment(row,environment))) {
         const href = '#/infrastructure/'+item.id;
-        add(item.label,'DigitalOcean connection · '+item.environment,href);
-        for (const droplet of item.resources) {
-          add(droplet.name,'Droplet '+droplet.id+' · '+item.environment+' · '+item.label,href);
+        add(item.label,(item.provider === 'aws' ? 'AWS' : 'DigitalOcean')+' connection · '+item.environment,href);
+        for (const server of item.resources) {
+          add(server.name,(item.provider === 'aws' ? 'EC2 ' : 'Droplet ')+server.id+' · '+item.environment+' · '+item.label,href);
         }
       }
       return json({ hits });
@@ -241,6 +241,10 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
       }
       return json({ok:true});
     }
+    if (path === '/aws-registrations') {
+      method(request,'GET');
+      return json({registrations:await connection.awsOptions(actor,workspace)});
+    }
     if (path === '/connections') {
       method(request,'GET','POST');
       return request.method === 'GET' ? json({ connections:await connection.list(actor,workspace) }) :
@@ -253,10 +257,17 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
         method(request,'POST');
         return json({ connection:await connection.refresh(actor,workspace,id) });
       }
+      if (action === 'server-access' && member) {
+        method(request,'PUT');
+        const {serverIds} = await readJson(request,65536);
+        if (!Array.isArray(serverIds)) throw new TeamError(400,'Select servers for this viewer.');
+        await connection.grant(actor,workspace,id,member,true,serverIds);
+        return json({ok:true});
+      }
       if (action === 'access') {
         if (!member) {
           method(request,'GET');
-          return json({ userIds:await connection.access(actor,workspace,id) });
+          return json(await connection.access(actor,workspace,id));
         }
         method(request,'PUT','DELETE');
         await connection.grant(actor,workspace,id,member,request.method === 'PUT');

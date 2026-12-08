@@ -7,7 +7,7 @@ export const canAudit = role => ['owner','auditor'].includes(role);
 
 const descriptions = {
   overview:{ description:'Inventory, sources and deployment activity for the selected workspace.' },
-  infrastructure:{ description:'DigitalOcean Droplet inventory by environment and connection.', permits:canBrowse },
+  infrastructure:{ description:'EC2 instances and DigitalOcean Droplets by environment and connection.', permits:canBrowse },
   databases:{ description:'Explore enrolled PostgreSQL and MongoDB sources with scoped read access.', permits:canBrowse },
   deployments:{ description:'Inspect GitHub Actions runs and job attempts for enrolled repositories.', permits:canBrowse },
   storage:{ description:'Volume and storage snapshot operations.', unavailable:'Storage is not connected to this workspace.' },
@@ -50,7 +50,7 @@ function computeCard(connections,role) {
   const card = (value,hint) => metric('infrastructure','Compute instances',value,hint,'purple');
   if (!connections) return card('—','Inventory unavailable');
   if (!connections.length) return card('—',canManage(role)?'Not connected':'No connections shared');
-  const ids = new Set(connections.flatMap(item=>item.resources.map(resource=>resource.id)));
+  const ids = new Set(connections.flatMap(item=>item.resources.map(resource=>JSON.stringify([item.provider,resource.account,resource.region,resource.id]))));
   const hint = connections.some(item=>item.accessError)?'Provider check needs attention':
     connections.some(item=>item.resources.length<item.count)?'Partial inventory · visible instances':'Distinct instances in snapshots';
   return card(ids.size,hint);
@@ -64,9 +64,9 @@ function panel(title,description,page,body) {
 function inventoryRows(connections) {
   if (!connections?.length) return '<p class="team-empty">'+(connections?'No inventory in this scope.':'Inventory unavailable.')+'</p>';
   return '<div class="provider-list">'+connections.slice(0,5).map(item=>'<a class="provider-row" href="'+href('infrastructure',item.id)+'">'+
-    '<span class="provider-logo do" aria-hidden="true">D</span><div><strong>'+esc(item.label)+'</strong><small>'+esc(item.environment)+
+    '<span class="provider-logo do" aria-hidden="true">'+(item.provider==='aws'?'A':'D')+'</span><div><strong>'+esc(item.label)+'</strong><small>'+(item.provider==='aws'?'AWS · ':'DigitalOcean · ')+esc(item.environment)+
     ' · '+esc(item.resources.length)+' of '+esc(item.count)+' rows</small><small>Last successful check <time datetime="'+esc(item.checkedAt)+'">'+
-    esc(date(item.checkedAt))+'</time></small><small>'+esc(snapshotStatus(item))+'</small></div><b aria-label="Droplets">'+esc(item.count)+
+    esc(date(item.checkedAt))+'</time></small><small>'+esc(snapshotStatus(item))+'</small></div><b aria-label="Servers">'+esc(item.count)+
     '</b><span class="provider-arrow">'+icon('right',15)+'</span></a>').join('')+'</div>';
 }
 
@@ -83,7 +83,7 @@ export function workspaceOverview({connections,sources,role,widgets=Object.keys(
     operations:browse?panel('Recent operations','GitHub workflow activity observed in this session','deployments',
       runs.length?table(['Workflow','Ref','Outcome','Observed'],runs.map(run=>[run.workflow,run.ref,
         run.conclusion||run.status,date(run.checkedAt)])):'<p class="team-empty">Open Deployments to read workflow history.</p>'):null,
-    inventory:browse?panel('Resource inventory','DigitalOcean snapshots by authorized connection','infrastructure',inventoryRows(connections)):null
+    inventory:browse?panel('Resource inventory','Server snapshots by authorized connection','infrastructure',inventoryRows(connections)):null
   };
   const alertText = monitored ? monitoring.activeIncidents+' open endpoint '+(monitoring.activeIncidents===1?'incident':'incidents') :
     monitoring ? 'Alert collection is not connected.' : 'Alert summary unavailable.';

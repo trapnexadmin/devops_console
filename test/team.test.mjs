@@ -11,6 +11,7 @@ import { consoleHash, workspaceRoute } from '../public/team-routes.js';
 import { inventoryOverview } from '../public/team-inventory.js';
 import { createStore, migrate, rekey } from '../team/store.mjs';
 import { createVault } from '../team/vault.mjs';
+import { TeamError } from '../team/errors.mjs';
 import { InventoryError } from '../server/digitalocean.mjs';
 
 const origin = 'https://opsdeck.example';
@@ -69,7 +70,7 @@ test('overview keeps overlapping snapshots separate and labels partial or failed
 });
 
 test('overview distinguishes scope from a successfully checked empty provider', () => {
-  assert.match(inventoryOverview([],'owner'),/No DigitalOcean connections configured/);
+  assert.match(inventoryOverview([],'owner'),/No infrastructure connections configured/);
   assert.match(inventoryOverview([],'viewer'),/No connections shared with you/);
   assert.match(inventoryOverview([],'auditor'),/role does not include inventory access/);
   const html = inventoryOverview([{ id:'empty',label:'Empty',environment:'production',count:0,
@@ -170,13 +171,22 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
       return { subject,issuer,email:subject === 'unverified' ? null : subject + '@example.com' };
     }
   };
+  const awsInventory = new Map();
+  let awsDenied = false;
   const handle = createTeamHandler({
+    registry:{awsInventory,targets:new Map()},
+    listEc2:async entry=>{
+      if (awsDenied) throw new TeamError(424,'AWS rejected the inventory role.');
+      return ['allowed','hidden'].map((name,i)=>({id:'i-'+i,name:entry.id+'-'+name,
+        region:entry.region,account:entry.roleArn.split(':')[4],state:'running',size:'t3.micro'}));
+    },
     origin,bootstrapSubject:'owner',store:createStore(runtime),vault:initialVault,oidc,
     listDroplets:async (token) => {
       discovered++;
       if (pauseInventory) await pauseInventory();
       if (![providerToken,nextToken].includes(token)) throw new InventoryError('fixture must not return',424,'credentials');
-      return [{ id:12,name:'staging-droplet',region:'blr1',state:'Running',size:'s-small',rootSecret:'never-return' }];
+      return [{ id:12,name:'staging-droplet',region:'blr1',state:'Running',size:'s-small',rootSecret:'never-return' },
+        {id:13,name:'private-droplet',region:'blr1',state:'Running',size:'s-small'}];
     },
     onError:() => { throw new Error('unexpected server error'); }
   });
@@ -296,6 +306,57 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
   assert.equal((await inFlight).status,404);
   pauseInventory = undefined;
   assert.deepEqual((await (await call(rootPath+'/connections',{cookie:operator})).json()).connections,[]);
+
+  // Existing whole-Droplet grants coexist with selected servers from other accounts.
+  const register = (id,account) => awsInventory.set(workspace.id+'/'+id,{
+    workspace:workspace.id,id,label:id,region:'ap-south-1',roleArn:'arn:aws:iam::'+account+':role/Inventory',
+    environment:'staging',externalId:'opsdeck-'+workspace.id+'-'+id
+  });
+  register('east','111111111111');
+  register('west','222222222222');
+  const enroll = registration => call(rootPath+'/connections',{method:'POST',cookie:owner,body:{provider:'aws',registration}});
+  const listing = async cookie => (await (await call(rootPath+'/connections',{cookie})).json()).connections;
+  assert.equal((await call(rootPath+'/aws-registrations',{cookie:viewer})).status,403);
+  assert.equal((await enroll('unregistered')).status,404);
+  awsDenied = true;
+  assert.equal((await enroll('east')).status,424);
+  awsDenied = false;
+  const east = await enroll('east'), west = await enroll('west');
+  assert.equal(east.status,201);
+  assert.equal(west.status,201);
+  assert.equal((await enroll('east')).status,409);
+  const eastId = (await east.json()).connection.id, westId = (await west.json()).connection.id;
+  const eastPath = rootPath+'/connections/'+eastId;
+  const grantSelected = (cookie,serverIds) => call(eastPath+'/server-access/'+viewerId,{method:'PUT',cookie,body:{serverIds}});
+  assert.equal((await grantSelected(viewer,['i-0'])).status,403);
+  assert.equal((await call(eastPath+'/access/'+viewerId,{method:'PUT',cookie:owner})).status,200);
+  assert.equal((await grantSelected(owner,['i-0'])).status,200);
+  assert.equal((await grantSelected(owner,['unknown'])).status,400);
+  assert.equal((await call(eastPath+'/refresh',{method:'POST',cookie:owner})).status,200);
+  assert.equal((await call(eastPath+'/refresh',{method:'POST',cookie:viewer})).status,403);
+  const viewerRows = await listing(viewer);
+  assert.equal(viewerRows.length,2);
+  const permitted = viewerRows.find(entry=>entry.id===eastId);
+  assert.equal(permitted.count,1);
+  assert.deepEqual(permitted.resources.map(server=>server.id),['i-0']);
+  const ui = inventoryOverview(viewerRows,'viewer');
+  assert.match(ui,/EC2 instance/);
+  assert.match(ui,/staging-droplet/);
+  assert.match(ui,/east-allowed/);
+  assert.doesNotMatch(ui,/east-hidden|west-allowed|222222222222|data-act="(?:access|refresh|edit-servers)"/);
+  assert.deepEqual(await (await call(rootPath+'/search?q=hidden',{cookie:viewer})).json(),{hits:[]});
+  assert.equal((await (await call(rootPath+'/search?q=east-allowed',{cookie:viewer})).json()).hits.length,1);
+  assert.equal((await call(secondPath+'/connections/'+eastId+'/server-access/'+viewerId,
+    {method:'PUT',cookie:viewer,body:{serverIds:['i-1']}})).status,403);
+  const doScope = path+'/server-access/'+viewerId;
+  assert.equal((await call(doScope,{method:'PUT',cookie:owner,body:{serverIds:['12']}})).status,200);
+  assert.equal((await listing(viewer)).find(entry=>entry.id===info.id).count,1);
+  assert.deepEqual(await (await call(rootPath+'/search?q=private-droplet',{cookie:viewer})).json(),{hits:[]});
+  assert.equal((await grantSelected(owner,[])).status,200);
+  assert.equal((await listing(viewer)).length,1);
+  assert.deepEqual(await (await call(rootPath+'/search?q=east-allowed',{cookie:viewer})).json(),{hits:[]});
+  assert.equal((await call(eastPath,{method:'DELETE',cookie:owner})).status,200);
+  assert.equal((await call(rootPath+'/connections/'+westId,{method:'DELETE',cookie:owner})).status,200);
 
   const newVault = createVault({active:'second',keys:{first:key1,second:randomBytes(32).toString('base64')}});
   assert.equal(await rekey(db,newVault),1);

@@ -24,6 +24,22 @@ function requireIdentity(raw) {
     environments.includes(raw.environment),'invalid target identity, label or environment');
 }
 const hostname = value => value.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part));
+function awsInventoryRegistry(entries = []) {
+  requireConfig(Array.isArray(entries) && entries.length <= 256,'expected up to 256 AWS inventory registrations');
+  const result = new Map();
+  for (const raw of entries) {
+    requireIdentity(raw);
+    requireConfig(allowedKeys(raw,['workspace','id','label','environment','roleArn','region']) &&
+      typeof raw.roleArn === 'string' && raw.roleArn.length <= 512 &&
+      /^arn:aws:iam::[0-9]{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]+$/.test(raw.roleArn) &&
+      /^(?:af|ap|ca|eu|il|me|mx|sa|us)-(?:central|east|north|northeast|northwest|south|southeast|southwest|west)-[1-9][0-9]?$/.test(raw.region),
+      'invalid AWS inventory role or commercial region');
+    const key = raw.workspace + '/' + raw.id;
+    requireConfig(!result.has(key),'duplicate AWS inventory registration');
+    result.set(key,{...raw,externalId:'opsdeck-' + raw.workspace + '-' + raw.id});
+  }
+  return result;
+}
 function endpointRegistry(entries = []) {
   requireConfig(Array.isArray(entries) && entries.length <= 32,'expected at most 32 monitors');
   const monitors = new Map();
@@ -66,11 +82,11 @@ async function fileValue(path, hint) {
 export async function loadTargetRegistry(text, control = {}) {
   const targets = new Map();
   const limits = { ...pilotLimits };
-  if (text === undefined) return { targets,limits,monitors:new Map() };
+  if (text === undefined) return { targets,limits,monitors:new Map(),awsInventory:new Map() };
   let config;
   try { config = JSON.parse(text); }
   catch { throw new ConfigurationError('OPSDECK_TARGET_REGISTRY must be JSON.'); }
-  requireConfig(allowedKeys(config,['limits','targets','monitors']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
+  requireConfig(allowedKeys(config,['limits','targets','monitors','awsInventory']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
   if (config.limits !== undefined) {
     requireConfig(allowedKeys(config.limits,Object.keys(limits)),'unexpected limits');
     for (const [key,value] of Object.entries(config.limits)) {
@@ -127,5 +143,5 @@ export async function loadTargetRegistry(text, control = {}) {
     if (privateKey) target.privateKey = privateKey;
     targets.set(key,target);
   }
-  return { targets,limits,monitors:endpointRegistry(config.monitors) };
+  return { targets,limits,monitors:endpointRegistry(config.monitors),awsInventory:awsInventoryRegistry(config.awsInventory) };
 }

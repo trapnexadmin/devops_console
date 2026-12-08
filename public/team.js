@@ -162,7 +162,7 @@ async function showOverview(content,{read,role,signal}) {
       const record = workflowReads.get(source.id);
       return record?.revision===source.revision ? record.runs : [];
     }).sort((a,b)=>new Date(b.checkedAt)-new Date(a.checkedAt)).slice(0,4);
-    content.innerHTML = workspaceOverview({role,sources,runs,connections:scoped('connections'),widgets:preferences.widgets,
+    content.innerHTML = workspaceOverview({role,sources,runs,connections:revalidated || canManage(role) ? scoped('connections') : undefined,widgets:preferences.widgets,
       monitoring:summaries.get('monitoring')?.items ?? null});
   };
   if (!canBrowse(role)) { paint(); return; }
@@ -306,7 +306,7 @@ async function loadPage({focus = false} = {}) {
       content.innerHTML = auditPanel(events);
     } else if (page === 'settings') {
       const integrations = wrap('Connections','Manage provider connections and source access.',
-        '<div class="team-actions"><a class="btn" href="'+pageLink('infrastructure')+'">DigitalOcean</a>'+
+        '<div class="team-actions"><a class="btn" href="'+pageLink('infrastructure')+'">AWS and DigitalOcean</a>'+
         '<a class="btn" href="'+pageLink('databases')+'">Database sources</a><a class="btn" href="'+pageLink('deployments')+'">GitHub sources</a></div>');
       const [people,pending] = role === 'owner' ? await Promise.all([read('/members'),read('/invitations')]) : [];
       if (signal.aborted) return;
@@ -328,8 +328,8 @@ function show(title, body) {
   if (!dialog.open) dialog.showModal();
 }
 function openSearch() {
-  show('Search workspace','<label class="sr-only" for="team-search-input">Connection, source or Droplet</label>'+
-    '<input id="team-search-input" class="search-input" type="search" maxlength="80" placeholder="Connection, source or Droplet">'+
+  show('Search workspace','<label class="sr-only" for="team-search-input">Connection, source or server</label>'+
+    '<input id="team-search-input" class="search-input" type="search" maxlength="80" placeholder="Connection, source or server">'+
     '<div id="search-results" role="status">Enter at least two characters.</div>');
   const input = dialog.querySelector('input');
   const results = dialog.querySelector('#search-results');
@@ -416,6 +416,29 @@ async function runAction(target) {
   target.disabled = true;
   const {signal} = pageLoad;
   try {
+    if (act === 'connect-aws') {
+      const {registrations} = await api(workspacePath('/aws-registrations'),'GET',undefined,signal);
+      if (signal.aborted) return;
+      show('Connect AWS',registrations.length ? registrations.map(entry =>
+        '<form method="post" class="team-form" data-aws-registration="' + esc(entry.id) + '"><h3>' + esc(entry.label) +
+        '</h3><p>' + esc(entry.environment) + ' · ' + esc(entry.region) + '</p><p>Read role <code>' + esc(entry.roleArn) +
+        '</code></p><p>Trust policy external ID <code>' + esc(entry.externalId) + '</code></p>' +
+        '<button class="btn primary">Verify role and connect</button><p role="alert"></p></form>').join('') :
+        '<p>No AWS inventory roles are registered for this workspace. Add a workspace role to the deployment target registry and reload the service.</p>');
+      return;
+    }
+    if (act === 'edit-servers') {
+      const [connection,member] = id.split('/');
+      const access = await api(connectionPath(connection,'/access'),'GET',undefined,signal);
+      if (signal.aborted) return;
+      const grants = new Set(access.serverGrants.filter(g=>g.user_id===member).map(g=>g.server_id));
+      show('Choose servers for viewer','<form class="team-form" method="post" data-server-access="'+esc(id)+'">' +
+        '<p>Saving replaces this viewer’s access to this connection. New servers require a separate grant.</p>' +
+        access.resources.map(server=>'<label><input type="checkbox" name="server" value="'+esc(server.id)+'"'+
+          (grants.has(String(server.id))?' checked':'')+'> '+esc(server.name)+' · '+esc(server.id)+'</label>').join('') +
+        '<button class="btn primary">Save selected servers</button><p role="alert"></p></form>');
+      return;
+    }
     if (act === 'access') {
       const [current,{members}] = await Promise.all([
         api(connectionPath(id,'/access'),'GET',undefined,signal),
@@ -424,8 +447,11 @@ async function runAction(target) {
       if (signal.aborted) return;
       const list = members.filter(m => ['viewer','operator'].includes(m.role)).map(m => {
         const assigned = current.userIds.includes(m.id);
-        return '<div class="team-member"><span>' + esc(m.email || m.id) + ' · ' + esc(m.role) + '</span>' +
-          button(assigned ? 'revoke' : 'grant',assigned ? 'Revoke' : 'Grant',id + '/' + m.id) + '</div>';
+        const scoped = current.serverGrants.filter(g=>g.user_id===m.id).length;
+        return '<div class="team-member"><span>' + esc(m.email || m.id) + ' · ' + esc(m.role) + ' · ' +
+          (assigned ? 'All servers' : scoped ? scoped+' selected' : 'No access') + '</span>' +
+          (m.role==='viewer' ? button('edit-servers','Choose servers',id+'/'+m.id) : '') +
+          button(assigned ? 'revoke' : 'grant',assigned ? 'Revoke all' : 'Grant all servers',id + '/' + m.id) + '</div>';
       }).join('');
       show('Connection access',list || '<p>Invite a viewer or operator, then grant access here.</p>');
       return;
@@ -502,7 +528,8 @@ window.addEventListener('hashchange',()=>{
 document.addEventListener('submit',async event => {
   const form = event.target;
   const monitorRule = form.hasAttribute('data-monitor-rule'), incidentNote = form.hasAttribute('data-incident-note');
-  if (!monitorRule && !incidentNote && !['login-form','connection-form','invite-form'].includes(form.id)) return;
+  const awsForm = form.hasAttribute('data-aws-registration'), serverForm = form.hasAttribute('data-server-access');
+  if (!awsForm && !serverForm && !monitorRule && !incidentNote && !['login-form','connection-form','invite-form'].includes(form.id)) return;
   event.preventDefault();
   const button = form.querySelector('button[type=submit],button');
   const signal = pageLoad?.signal;
@@ -516,6 +543,16 @@ document.addEventListener('submit',async event => {
       return;
     }
     const values = Object.fromEntries(new FormData(form));
+    if (awsForm || serverForm) {
+      if (awsForm) {
+        await api(workspacePath('/connections'),'POST',{provider:'aws',registration:form.dataset.awsRegistration},signal);
+      } else {
+        const [connection,member] = form.dataset.serverAccess.split('/');
+        await api(connectionPath(connection,'/server-access/'+member),'PUT',{serverIds:new FormData(form).getAll('server')},signal);
+      }
+      if (!signal?.aborted) { dialog.close(); await loadPage(); }
+      return;
+    }
     if (monitorRule) {
       const {silence,severity,noData} = values;
       const silenceUntil = silence==='keep' ? form.dataset.until||null :
@@ -549,7 +586,8 @@ document.addEventListener('submit',async event => {
     else if (error.status === 401) {
       if (dialog.open) dialog.close();
       signedOut();
-    } else if (form.id === 'connection-form') form.querySelector('#form-status').textContent = error.message;
+    } else if (awsForm || serverForm) form.querySelector('[role=alert]').textContent = error.message;
+    else if (form.id === 'connection-form') form.querySelector('#form-status').textContent = error.message;
     else status(error.message,true);
   } finally { button.disabled = false; }
 });
