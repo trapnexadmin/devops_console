@@ -27,6 +27,7 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
   const monitoring = await readFile(new URL('./migrations/003_team_monitoring.sql', import.meta.url), 'utf8');
   const incidentEvidence = await readFile(new URL('./migrations/004_team_incident_evidence.sql', import.meta.url), 'utf8');
   const infrastructure = await readFile(new URL('./migrations/005_team_infrastructure.sql', import.meta.url), 'utf8');
+  const operations = await readFile(new URL('./migrations/006_operations.sql', import.meta.url), 'utf8');
   const grants = stagingGrants
     ? await readFile(new URL('./migrations/staging-runtime-grants.sql', import.meta.url), 'utf8')
     : null;
@@ -53,6 +54,10 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
     if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 5')).rowCount) {
       await db.query(infrastructure);
       await db.query('INSERT INTO opsdeck_team_migrations VALUES (5)');
+    }
+    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version=6')).rowCount) {
+      await db.query(operations);
+      await db.query('INSERT INTO opsdeck_team_migrations VALUES (6)');
     }
     await db.query(
       "INSERT INTO opsdeck_workspaces (id, slug, name) VALUES ($1, 'primary', $2) ON CONFLICT (slug) DO NOTHING",
@@ -83,6 +88,7 @@ export async function databaseReadiness(pool) {
     const { rows:[result] } = await pool.query({
       text:`WITH required AS (
         SELECT relation, privilege, to_regclass(relation) AS oid FROM (VALUES
+          ('opsdeck_operations','SELECT'),('opsdeck_operations','INSERT'),('opsdeck_operations','UPDATE'),
           ('opsdeck_server_grants','SELECT'),('opsdeck_server_grants','INSERT'),('opsdeck_server_grants','DELETE'),
           ('opsdeck_read_slots','SELECT'),('opsdeck_read_slots','INSERT'),('opsdeck_read_slots','UPDATE'),('opsdeck_read_slots','DELETE'),
           ('opsdeck_monitor_leases','SELECT'),('opsdeck_monitor_leases','INSERT'),('opsdeck_monitor_leases','UPDATE'),
@@ -108,7 +114,7 @@ export async function databaseReadiness(pool) {
     else throw error;
   }
   const missingMigrations = appliedMigrations === null ? null :
-    [1,2,3,4,5].filter(version => !appliedMigrations.includes(version));
+    [1,2,3,4,5,6].filter(version => !appliedMigrations.includes(version));
   return {
     ready:missingMigrations?.length === 0 && missingRelations.length === 0 && missingPrivileges.length === 0,
     appliedMigrations,missingMigrations,missingRelations,missingPrivileges

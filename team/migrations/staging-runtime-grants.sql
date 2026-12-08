@@ -11,3 +11,4 @@ GRANT SELECT, INSERT, DELETE ON opsdeck_monitor_samples TO opsdeck_runtime;
 GRANT SELECT, INSERT, DELETE ON opsdeck_monitor_evidence TO opsdeck_runtime;
 GRANT SELECT, INSERT ON opsdeck_incident_events TO opsdeck_runtime;
 GRANT SELECT, INSERT, UPDATE ON opsdeck_alert_deliveries TO opsdeck_runtime;
+GRANT SELECT, INSERT, UPDATE ON opsdeck_operations TO opsdeck_runtime;

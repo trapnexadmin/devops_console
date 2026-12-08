@@ -151,6 +151,10 @@ export function connectionActions(store, vault, listDroplets, registrations = ne
       return within(actor,workspace,providerAdmins,async (db,role) => {
         const row = await store.connection(db,workspace,id,actor,role,'write');
         const args = [workspace,id,memberId];
+        if (!enabled || serverIds !== undefined) {
+          await db.query(`UPDATE opsdeck_operations SET status='cancelled' WHERE workspace_id=$1 AND connection_id=$2
+            AND requester=$3 AND status IN ('pending','approved')`,args);
+        }
         await db.query('DELETE FROM opsdeck_server_grants WHERE workspace_id=$1 AND connection_id=$2 AND user_id=$3',args);
         if (enabled) {
           const { rows } = await db.query('SELECT role FROM opsdeck_memberships WHERE workspace_id=$1 AND user_id=$2 FOR SHARE',
