@@ -23,7 +23,9 @@ document = {
             "action": "aws:runShellScript",
             "name": "migrateDashboard",
             "precondition": {"StringEquals": ["platformType", "Linux"]},
-            "inputs": {"timeoutSeconds": "900", "runCommand": ["exec /bin/bash <<'OPSDECK_SCRIPT'\n" + script + "OPSDECK_SCRIPT"]},
+            "inputs": {"timeoutSeconds": "900", "runCommand": [
+                "exec /bin/bash -c \"$(cat <<'OPSDECK_SCRIPT'\n" + script + "OPSDECK_SCRIPT\n)\" </dev/null"
+            ]},
         }
     ],
 }

@@ -15,7 +15,17 @@ aws ssm create-document --name OpsDeck-MigrateDashboard \
 
 Alternately paste the renderer's output into **Systems Manager → Documents → Create document → Command document**. Register it in the same AWS account and region as the deployment. Add only the new document ARN to the GitHub role's existing restricted `ssm:SendCommand` statement and keep the existing target instance restriction. [IAM policy example](iam-policy.example.json)
 
-The workflow pins migration document version 1. Review the renderer and shell source together before publishing that version. Keep document creation, updates, and general-purpose Run Command under administrator control.
+The workflow uses migration document version 2 by default. On a fresh installation, the corrected document starts at version 1. Set the `AWS_MIGRATION_DOCUMENT_VERSION` variable in the `aws-production` GitHub environment to `1` in that case.
+
+If the document already exists at version 1, upload the corrected JSON as version 2 using the Systems Manager document editor or this CloudShell command. Leave the GitHub environment variable unset or set it to `2`.
+
+```bash
+aws ssm update-document --name OpsDeck-MigrateDashboard \
+  --document-version '$LATEST' --document-format JSON \
+  --content file://opsdeck-migrate-document.json --region ap-south-1
+```
+
+Review the renderer and shell source together before publishing. Keep document creation, updates, and general-purpose Run Command under administrator control. The workflow verifies an explicit readiness receipt in the migration command output before marking a run successful.
 
 ## Provision the migration-owner configuration
 

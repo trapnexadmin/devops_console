@@ -44,7 +44,8 @@ trap 'exit 143' TERM
 
 aws ecr get-login-password --region "$AWS_REGION" |
   docker --config "$auth_dir" login --username AWS --password-stdin "$ECR_REGISTRY" >/dev/null
-timeout 180 docker --config "$auth_dir" pull "$image"
+echo "Pulling reviewed migration image."
+timeout 180 docker --config "$auth_dir" pull "$image" >/dev/null
 docker --config "$auth_dir" logout "$ECR_REGISTRY" >/dev/null
 docker image inspect "$image" |
   python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)[0]["Config"]["Labels"].get("org.opencontainers.image.revision") != sys.argv[1])' "$revision" ||
@@ -54,7 +55,7 @@ override="$(mktemp "$PROJECT_DIR/.opsdeck-migration-XXXXXX.yaml")"
 printf 'services:\n  ops-dashboard:\n    image: %s\n' "$image" > "$override"
 compose=(docker compose -f compose.proxy.yaml -f compose.apps.yaml -f compose.dashboard.yaml -f "$override")
 runtime() {
-  timeout --kill-after=5 90 "${compose[@]}" run --rm --no-deps -T --pull never --name "$candidate" ops-dashboard "$@"
+  timeout --kill-after=5 90 "${compose[@]}" run --rm --no-deps -T --interactive=false --pull never --name "$candidate" ops-dashboard "$@" </dev/null
 }
 
 echo 'Checking the dashboard database target.'
@@ -124,3 +125,4 @@ try {
 
 echo 'Verifying database readiness as ops_user.'
 runtime node team/admin.mjs check-db
+echo 'OpsDeck migration verified.'

@@ -44,6 +44,9 @@ if args[:2] == ["image", "inspect"]:
     print(json.dumps([{"Config":{"Labels":{"org.opencontainers.image.revision":sha}}}]))
 elif args[0] == "compose":
     assert "up" not in args and "--no-deps" in args
+    # Compose can consume stdin in non-TTY mode. It must have no script to drain.
+    assert not sys.stdin.read()
+    assert "--interactive=false" in args
     if "check-db" in args:
         pathlib.Path("checked").touch()
         sys.exit(scenario == "runtime-not-ready")
@@ -66,6 +69,7 @@ elif args[0] == "run":
         assert (result.returncode == 0) == (scenario == "ready"), (scenario, result.stderr)
         assert (root / "migrated").exists() == (scenario in ("ready", "owner-failed", "runtime-not-ready"))
         assert (root / "checked").exists() == (scenario in ("ready", "runtime-not-ready"))
+        assert ("OpsDeck migration verified." in result.stdout.splitlines()) == (scenario == "ready")
         assert "fixture-password" not in result.stdout + result.stderr
         assert not list(root.glob(".opsdeck-migration-*.yaml"))
         print("PASS", scenario)
