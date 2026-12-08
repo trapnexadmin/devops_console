@@ -18,22 +18,23 @@ Run `node server/local.mjs` from the repository root and open `http://127.0.0.1:
 
 Run `node scripts/build.mjs && node --test` on Node.js 24. The build embeds the browser assets in the Sites Worker artifact. Tests cover the built artifact, authentication boundaries, credential encryption and rotation, and simulated provider APIs. Database migrations are in `drizzle/`.
 
-## v0.4 D live dashboard
+## Self-hosted live Team console
 
 Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy and a trusted OIDC provider. The live console uses the Demo sidebar, top bar, metrics, widgets and responsive navigation. Use the workspace and environment selectors to scope resource views and search. Audit and membership administration are workspace-wide. The hosted v0.3 Worker uses its own configuration and credentials.
 
 | Page | Data and actions |
 | --- | --- |
 | Overview | Authorized inventory and readable-source counts, provider snapshots, and GitHub workflow activity read in this session |
-| Infrastructure | Droplet snapshots and scoped refresh, connection setup and member access |
-| Databases | Enrolled PostgreSQL/MongoDB explorers, with separate metadata and query grants |
-| Deployments | Selected GitHub App repository runs and job attempts |
+| Infrastructure | DigitalOcean Droplet snapshots, scoped refresh, connection setup and member access |
+| Databases | Read-only access to enrolled PostgreSQL and MongoDB sources, with separate metadata and query grants |
+| Deployments | GitHub Actions runs and job attempts for enrolled repositories |
+| Monitoring and Alerts | Enrolled endpoint checks, optional AWS evidence, incident response and configured email delivery |
 | Audit log and Settings | Scoped audit activity, connections, invitations and member roles |
-| Monitoring, Alerts, Storage and Operations | Integration and capability status until each release enables its workflows |
+| Storage and Operations | Unavailable in the live console |
 
 **Reload overview** reads scoped summaries from OpsDeck. Overview revalidates while visible and uses the current session’s summaries during navigation. Use **Infrastructure → Refresh from provider** to check DigitalOcean. Inventory counts are deduplicated across visible snapshots, with per-connection coverage and last successful check shown separately. The console clears protected data on scope changes, expiry and sign-out. Theme and widget layout are the live console's browser preferences. First open the app online to update any old OpsDeck service worker and enable the disconnected screen.
 
-The existing v0.4 B–C schema version 2 supports v0.4 D. See the [source enrollment guide](deploy/sources.md) and the [delivery roadmap](ROADMAP.md) for AWS release gates.
+The deployed v0.5 console uses schema version 4. See the [source enrollment guide](deploy/sources.md) for current database and GitHub access and the [management roadmap](ROADMAP.md) for the DigitalOcean and AWS delivery phases.
 
 ### Deploy
 
