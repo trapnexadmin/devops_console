@@ -19,17 +19,16 @@ credentials.
    publish-only with image_digest empty to obtain a new Linux/AMD64 digest.
    The new build disables embedded attestations and uses platform-specific
    push, preserving the release SHA label on the scan/deployment image.
-3. Verify a successful scan and record the image digest and release SHA. On EC2,
-   pull that exact digest using its existing ECR pull role, and verify the
-   org.opencontainers.image.revision label. Follow the release's database
-   migration guide (for v0.4 B-C, deploy/sources.md on the release branch).
-   Run the release image's migration command in an isolated disposable
-   container with the verified migration owner and CA, not the application
-   runtime role; do not mount unrelated runtime secrets. Grant the required
-   privileges to the actual runtime role using the owner. Keep credentials
-   out of shell history, GitHub, build arguments and logs.
-4. Verify schema migration markers, new relations and runtime role privileges.
-   Confirm the existing app and earlier user identities are still healthy.
+3. Verify a successful scan and record the digest and release SHA. Send the
+   same inputs to **migrate-existing** on main and approve the protected
+   environment after checking the backup and reviewing the migration. The
+   restricted migration document pulls that exact image and verifies its
+   revision. It uses the migration-owner credentials on EC2 to apply the
+   release migrations and its runtime grants.
+4. Check the **Migration and ops_user readiness checks passed** message in
+   the workflow summary. On failure, open the command ID in Systems Manager
+   Run Command and inspect the step output. The migration bootstrap is covered
+   in [Enable migrations from GitHub Actions](ssm-migration-setup.md).
 5. Dispatch the same workflow from main with the same full SHA, mode
    **deploy-existing**, and image_digest equal to the exact published digest.
    It verifies that the ECR digest carries an immutable tag for the requested
@@ -43,4 +42,4 @@ The GitHub role must include ecr:StartImageScan for only the ops-dashboard
 repository (see the current IAM policy example). The workflow waits briefly for
 scan-on-push and requests a Basic scan once if no scan record exists. Existing
 completed scans are reused; critical findings and unavailable scans block release.
-No access keys or host script changes are required. Keep immutable ECR tags.
+Keep immutable ECR tags. The migration document is registered separately from the deployment document.

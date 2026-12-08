@@ -29,6 +29,7 @@
       "Action": "ssm:SendCommand",
       "Resource": [
         "arn:aws:ssm:REGION:ACCOUNT_ID:document/OpsDeck-DeployDashboard",
+        "arn:aws:ssm:REGION:ACCOUNT_ID:document/OpsDeck-MigrateDashboard",
         "arn:aws:ec2:REGION:ACCOUNT_ID:instance/INSTANCE_ID"
       ]
     },

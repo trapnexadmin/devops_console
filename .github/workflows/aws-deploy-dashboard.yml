@@ -8,19 +8,19 @@ on:
         description: Full SHA at the reviewed release/opsdeck-v0.4-bc branch head
         required: true
         type: string
-        default: '45fe410d4e4aa6d6987d8d7ee0a241e84a9333ff'
       mode:
-        description: Publish, verify a published digest, deploy a verified digest, or build and deploy
+        description: Publish, verify, migrate, or deploy a reviewed image
         required: true
         type: choice
         default: publish-only
         options:
           - publish-only
           - verify-existing
+          - migrate-existing
           - deploy-existing
           - publish-and-deploy
       image_digest:
-        description: Existing ECR sha256 digest (required for verify-existing or deploy-existing)
+        description: Existing ECR sha256 digest (required for verify-existing, migrate-existing or deploy-existing)
         required: false
         type: string
 
@@ -77,7 +77,7 @@ jobs:
           case "$DEPLOY_MODE" in
             publish-only|publish-and-deploy)
               [[ -z "$REQUESTED_DIGEST" ]] || { echo "::error::Leave the digest blank when publishing."; exit 1; } ;;
-            verify-existing|deploy-existing)
+            verify-existing|migrate-existing|deploy-existing)
               [[ "$REQUESTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Enter the exact scanned sha256 image digest."; exit 1; } ;;
             *) echo "::error::Invalid deployment mode"; exit 1 ;;
           esac
@@ -153,7 +153,7 @@ jobs:
           printf '### Published release\n- Revision: `%s`\n- Image: `%s`\n- Digest: `%s`\n' "$RELEASE_SHA" "$tag" "$digest" >> "$GITHUB_STEP_SUMMARY"
           docker logout "$registry"
       - name: Verify existing digest belongs to the requested release
-        if: inputs.mode == 'verify-existing' || inputs.mode == 'deploy-existing'
+        if: inputs.mode == 'verify-existing' || inputs.mode == 'migrate-existing' || inputs.mode == 'deploy-existing'
         id: existing
         shell: bash
         env:
@@ -174,7 +174,7 @@ jobs:
           EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
         run: |
           set -euo pipefail
-          if [[ "$DEPLOY_MODE" == verify-existing || "$DEPLOY_MODE" == deploy-existing ]]; then
+          if [[ "$DEPLOY_MODE" == verify-existing || "$DEPLOY_MODE" == migrate-existing || "$DEPLOY_MODE" == deploy-existing ]]; then
             digest="$EXISTING_DIGEST"
           else
             digest="$PUBLISHED_DIGEST"
@@ -277,19 +277,26 @@ jobs:
       - name: Finish image-only operation without invoking SSM
         if: inputs.mode == 'publish-only' || inputs.mode == 'verify-existing'
         run: echo 'Image verified and scan checked. EC2 and the database were not changed.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Deploy only via the restricted SSM document
-        if: inputs.mode == 'deploy-existing' || inputs.mode == 'publish-and-deploy'
+      - name: Run the restricted SSM release command
+        if: inputs.mode == 'migrate-existing' || inputs.mode == 'deploy-existing' || inputs.mode == 'publish-and-deploy'
         shell: bash
         env:
           IMAGE_DIGEST: ${{ steps.selected.outputs.digest }}
+          DEPLOY_MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
           [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$AWS_INSTANCE_ID" =~ ^i-[0-9a-f]+$ ]]
+          document=OpsDeck-DeployDashboard
+          parameters="$(printf '{"ImageDigest":["%s"]}' "$IMAGE_DIGEST")"
+          if [[ "$DEPLOY_MODE" == migrate-existing ]]; then
+            document=OpsDeck-MigrateDashboard
+            parameters="$(printf '{"ImageDigest":["%s"],"ReleaseSha":["%s"]}' "$IMAGE_DIGEST" "$RELEASE_SHA")"
+          fi
           command_id="$(aws ssm send-command \
-            --document-name OpsDeck-DeployDashboard --document-version '1' \
+            --document-name "$document" --document-version '1' \
             --instance-ids "$AWS_INSTANCE_ID" \
-            --parameters "ImageDigest=$IMAGE_DIGEST" --timeout-seconds 120 \
+            --parameters "$parameters" --timeout-seconds 120 \
             --comment "OpsDeck dashboard $RELEASE_SHA" \
             --query Command.CommandId --output text)"
           echo "SSM command: $command_id"
@@ -299,6 +306,10 @@ jobs:
               --instance-id "$AWS_INSTANCE_ID" --query Status --output text 2>/dev/null || true)"
             case "$status" in
               Success)
+                if [[ "$DEPLOY_MODE" == migrate-existing ]]; then
+                  echo "Migration and ops_user readiness checks passed." >> "$GITHUB_STEP_SUMMARY"
+                  exit 0
+                fi
                 echo "Deployment health checks passed." >> "$GITHUB_STEP_SUMMARY"
                 printf '{"event":"opsdeck.release.verified","sha":"%s","digest":"%s","health":"healthy","runId":"%s","attempt":%s}\n' \
                   "$RELEASE_SHA" "$IMAGE_DIGEST" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"

@@ -139,6 +139,9 @@ It needs outbound HTTPS to Systems Manager and ECR. No inbound SSH rule for
 GitHub runners is needed. If the SSM agent is too old, update it before using
 the document. Missing environment-variable interpolation fails closed.
 
+For upgrades that require a schema change, configure the separate migration
+document and migration-owner credentials once. [Enable migrations from GitHub Actions](ssm-migration-setup.md)
+
 ## 6. First deployment
 
 1. Review and merge the CI/CD pull request into main, while leaving application
@@ -171,7 +174,9 @@ From the repository root, run `bash -n deploy/aws/deploy-dashboard.sh` and
 `python3 deploy/aws/test-deploy-dashboard.py`. The latter uses temporary files
 and fake AWS/Docker/curl commands (no actual EC2 access). It exercises successful
 deployment, preflight failure, health failure, recreate failure, invalid digest,
-and the already-running case. It does not replace a real staging deployment.
+and the already-running case. Run `python3 deploy/aws/test-migrate-dashboard.py`
+for the migration document, wrong revision, and runtime readiness checks.
+A live staging deployment is still required.
 
 ## Emergency recovery
 
