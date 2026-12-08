@@ -283,18 +283,22 @@ jobs:
         env:
           IMAGE_DIGEST: ${{ steps.selected.outputs.digest }}
           DEPLOY_MODE: ${{ inputs.mode }}
+          MIGRATION_DOCUMENT_VERSION: ${{ vars.AWS_MIGRATION_DOCUMENT_VERSION }}
         run: |
           set -euo pipefail
           [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$AWS_INSTANCE_ID" =~ ^i-[0-9a-f]+$ ]]
           document=OpsDeck-DeployDashboard
+          document_version=1
           parameters="$(printf '{"ImageDigest":["%s"]}' "$IMAGE_DIGEST")"
           if [[ "$DEPLOY_MODE" == migrate-existing ]]; then
             document=OpsDeck-MigrateDashboard
+            document_version="${MIGRATION_DOCUMENT_VERSION:-2}"
+            [[ "$document_version" =~ ^[1-9][0-9]*$ ]]
             parameters="$(printf '{"ImageDigest":["%s"],"ReleaseSha":["%s"]}' "$IMAGE_DIGEST" "$RELEASE_SHA")"
           fi
           command_id="$(aws ssm send-command \
-            --document-name "$document" --document-version '1' \
+            --document-name "$document" --document-version "$document_version" \
             --instance-ids "$AWS_INSTANCE_ID" \
             --parameters "$parameters" --timeout-seconds 120 \
             --comment "OpsDeck dashboard $RELEASE_SHA" \
@@ -307,6 +311,13 @@ jobs:
             case "$status" in
               Success)
                 if [[ "$DEPLOY_MODE" == migrate-existing ]]; then
+                  output="$(aws ssm get-command-invocation --command-id "$command_id" \
+                    --instance-id "$AWS_INSTANCE_ID" --plugin-name migrateDashboard \
+                    --query StandardOutputContent --output text)"
+                  if ! grep -Fxq 'OpsDeck migration verified.' <<< "$output"; then
+                    echo "::error::SSM completed without a database readiness receipt. Inspect command $command_id."
+                    exit 1
+                  fi
                   echo "Migration and ops_user readiness checks passed." >> "$GITHUB_STEP_SUMMARY"
                   exit 0
                 fi
