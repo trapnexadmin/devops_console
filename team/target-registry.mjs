@@ -24,19 +24,57 @@ function requireIdentity(raw) {
     environments.includes(raw.environment),'invalid target identity, label or environment');
 }
 const hostname = value => value.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part));
+function awsRole({roleArn,region}) {
+  return typeof roleArn === 'string' && roleArn.length <= 512 &&
+    /^arn:aws:iam::[0-9]{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]+$/.test(roleArn) &&
+    typeof region === 'string' &&
+    /^(?:af|ap|ca|eu|il|me|mx|sa|us)-(?:central|east|north|northeast|northwest|south|southeast|southwest|west)-[1-9][0-9]?$/.test(region);
+}
 function awsInventoryRegistry(entries = []) {
   requireConfig(Array.isArray(entries) && entries.length <= 256,'expected up to 256 AWS inventory registrations');
   const result = new Map();
   for (const raw of entries) {
     requireIdentity(raw);
     requireConfig(allowedKeys(raw,['workspace','id','label','environment','roleArn','region']) &&
-      typeof raw.roleArn === 'string' && raw.roleArn.length <= 512 &&
-      /^arn:aws:iam::[0-9]{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]+$/.test(raw.roleArn) &&
-      /^(?:af|ap|ca|eu|il|me|mx|sa|us)-(?:central|east|north|northeast|northwest|south|southeast|southwest|west)-[1-9][0-9]?$/.test(raw.region),
+      awsRole(raw),
       'invalid AWS inventory role or commercial region');
     const key = raw.workspace + '/' + raw.id;
     requireConfig(!result.has(key),'duplicate AWS inventory registration');
     result.set(key,{...raw,externalId:'opsdeck-' + raw.workspace + '-' + raw.id});
+  }
+  return result;
+}
+function managedDatabaseRegistry(entries = [], targets) {
+  requireConfig(Array.isArray(entries) && entries.length <= 128,'expected up to 128 managed databases');
+  const result = new Map();
+  const identities = new Set();
+  for (const raw of entries) {
+    requireIdentity(raw);
+    const {workspace,id,provider,engine,resourceId,sourceTarget,readers = []} = raw;
+    const aws = provider === 'rds';
+    const common = ['workspace','id','label','environment','provider','engine','resourceId','sourceTarget','readers'];
+    requireConfig(allowedKeys(raw,[...common,...(aws ? ['roleArn','region','instanceIdentifier'] : ['tokenFile'])]) &&
+      Array.isArray(readers) && readers.length <= 128 && readers.every(value=>typeof value==='string' && uuid.test(value)) &&
+      new Set(readers).size === readers.length && typeof resourceId === 'string','invalid managed database registration or readers');
+    if (aws) {
+      requireConfig(engine==='postgresql' && awsRole(raw) && /^db-[A-Z0-9]{10,64}$/.test(resourceId) &&
+        typeof raw.instanceIdentifier === 'string' && /^(?!.*--)[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(raw.instanceIdentifier),
+        'invalid RDS PostgreSQL resource ID, role, region or instance identifier');
+    } else {
+      requireConfig(provider==='digitalocean' && ['postgresql','mongodb'].includes(engine) && uuid.test(resourceId) &&
+        typeof raw.tokenFile === 'string' && isAbsolute(raw.tokenFile) && raw.tokenFile.length<=512 && !raw.tokenFile.includes('\0'),
+        'invalid DigitalOcean database registration or token file');
+    }
+    if (sourceTarget !== undefined) {
+      const source = targets.get(workspace+'/'+sourceTarget);
+      requireConfig(typeof sourceTarget === 'string' && source?.provider===engine && source.environment===raw.environment,
+        'managed database source must have the same workspace, environment and engine');
+    }
+    const key = workspace+'/'+id;
+    const identity = JSON.stringify([workspace,provider,aws?raw.roleArn.split(':')[4]:null,aws?raw.region:null,resourceId]);
+    requireConfig(!result.has(key) && !identities.has(identity),'duplicate managed database registration');
+    identities.add(identity);
+    result.set(key,{...raw,readers,...(aws ? {externalId:'opsdeck-db-'+workspace+'-'+id} : {})});
   }
   return result;
 }
@@ -82,11 +120,11 @@ async function fileValue(path, hint) {
 export async function loadTargetRegistry(text, control = {}) {
   const targets = new Map();
   const limits = { ...pilotLimits };
-  if (text === undefined) return { targets,limits,monitors:new Map(),awsInventory:new Map() };
+  if (text === undefined) return { targets,limits,monitors:new Map(),awsInventory:new Map(),managedDatabases:new Map() };
   let config;
   try { config = JSON.parse(text); }
   catch { throw new ConfigurationError('OPSDECK_TARGET_REGISTRY must be JSON.'); }
-  requireConfig(allowedKeys(config,['limits','targets','monitors','awsInventory','operationGrants']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
+  requireConfig(allowedKeys(config,['limits','targets','monitors','awsInventory','operationGrants','managedDatabases']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
   if (config.limits !== undefined) {
     requireConfig(allowedKeys(config.limits,Object.keys(limits)),'unexpected limits');
     for (const [key,value] of Object.entries(config.limits)) {
@@ -150,5 +188,6 @@ export async function loadTargetRegistry(text, control = {}) {
     typeof g.server==='string' && /^(?:[1-9][0-9]*|i-[a-f0-9]{8,17})$/.test(g.server) &&
     Array.isArray(g.actions) && g.actions.length>0 && g.actions.every(a=>['start','stop','reboot'].includes(a))),
     'invalid staging operation grant');
-  return { targets,limits,operationGrants,monitors:endpointRegistry(config.monitors),awsInventory:awsInventoryRegistry(config.awsInventory) };
+  return { targets,limits,operationGrants,monitors:endpointRegistry(config.monitors),awsInventory:awsInventoryRegistry(config.awsInventory),
+    managedDatabases:managedDatabaseRegistry(config.managedDatabases,targets) };
 }

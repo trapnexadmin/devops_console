@@ -3,6 +3,7 @@ import { environmentNames, href as pageLink, org, panelHeading, select as picker
 import { button, canBrowse, canManage, date, esc, inventoryOverview, table } from './team-inventory.js';
 import { canOpen, navLink, pages, workspaceOverview } from './team-console.js';
 import { consoleHash, inEnvironment, workspaceRoute } from './team-routes.js';
+import { managedDatabaseDetail, managedDatabaseOverview } from './team-managed-databases.js';
 import { mountSources } from './team-sources.js';
 import { alertsPage, incidentPage, monitoringPage } from './team-monitoring.js';
 
@@ -289,8 +290,15 @@ async function loadPage({focus = false} = {}) {
       content.innerHTML = route.connectionId && !selected ? '<p class="panel team-empty" role="alert">This connection is unavailable in this scope.</p>' :
         inventoryOverview(selected?[selected]:scoped,role,state.environment);
       if (route.connectionId) content.insertAdjacentHTML('beforeend','<a class="text-link" href="#/infrastructure">All infrastructure</a>');
+    } else if (page === 'databases' && route.managedDatabaseId) {
+      const {database} = await read('/managed-databases/'+route.managedDatabaseId+'?environment='+state.environment);
+      if (signal.aborted) return;
+      content.innerHTML = managedDatabaseDetail(database,workspace.id);
     } else if (page === 'databases' || page === 'deployments') {
+      const managed = page==='databases' && !route.sourceId ?
+        read('/managed-databases?environment='+state.environment).catch(error=>({error})) : null;
       const catalog = await read('/sources');
+      const inventory = await managed;
       if (signal.aborted) return;
       rememberSources(catalog.sources);
       if (route.sourceId) {
@@ -306,7 +314,12 @@ async function loadPage({focus = false} = {}) {
         }
       }
       content.innerHTML = '<section id="team-sources" class="panel team-section" aria-label="'+pages[page].label+'"></section>';
-      disposeSources = mountSources(content.firstElementChild,{workspace,view:page,catalog,selectedId:route.sourceId,environment:state.environment,
+      const sourcePanel = content.firstElementChild;
+      if (inventory?.error?.status===401) return signedOut();
+      if (inventory) sourcePanel.insertAdjacentHTML('beforebegin',inventory.error ?
+        '<p class="panel team-empty" role="status">Managed database inventory is unavailable.</p>' :
+        managedDatabaseOverview(inventory.databases,workspace.id,role));
+      disposeSources = mountSources(sourcePanel,{workspace,view:page,catalog,selectedId:route.sourceId,environment:state.environment,
         api,onUnauthorized:signedOut,onCatalog:next=>rememberSources(next.sources),onHistory:(source,result)=>{
           workflowReads.set(source.id,{revision:source.revision,runs:result.runs.slice(0,4).map(run=>({
             workflow:run.workflow,ref:run.ref,status:run.status,conclusion:run.conclusion,checkedAt:result.checkedAt
