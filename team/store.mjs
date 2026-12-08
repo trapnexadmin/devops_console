@@ -26,6 +26,7 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
   const sources = await readFile(new URL('./migrations/002_team_sources.sql', import.meta.url), 'utf8');
   const monitoring = await readFile(new URL('./migrations/003_team_monitoring.sql', import.meta.url), 'utf8');
   const incidentEvidence = await readFile(new URL('./migrations/004_team_incident_evidence.sql', import.meta.url), 'utf8');
+  const infrastructure = await readFile(new URL('./migrations/005_team_infrastructure.sql', import.meta.url), 'utf8');
   const grants = stagingGrants
     ? await readFile(new URL('./migrations/staging-runtime-grants.sql', import.meta.url), 'utf8')
     : null;
@@ -49,6 +50,10 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
       await db.query(incidentEvidence);
       await db.query('INSERT INTO opsdeck_team_migrations VALUES (4)');
     }
+    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 5')).rowCount) {
+      await db.query(infrastructure);
+      await db.query('INSERT INTO opsdeck_team_migrations VALUES (5)');
+    }
     await db.query(
       "INSERT INTO opsdeck_workspaces (id, slug, name) VALUES ($1, 'primary', $2) ON CONFLICT (slug) DO NOTHING",
       [randomUUID(), workspaceName]
@@ -62,8 +67,6 @@ const visible = `($3::boolean OR EXISTS (
   SELECT 1 FROM opsdeck_connection_grants g
   WHERE g.workspace_id = c.workspace_id AND g.connection_id = c.id AND g.user_id = $4
 ))`;
-const projection = `c.id, c.provider, c.label, c.environment, c.revision, c.credential_expires_at,
-  c.last_checked_at, c.resource_count, c.resources, c.access_error`;
 export function publicConnection(row) {
   const { id, provider, label, environment, revision, credential_expires_at, last_checked_at,
     resource_count, resources, access_error } = row;
@@ -80,6 +83,7 @@ export async function databaseReadiness(pool) {
     const { rows:[result] } = await pool.query({
       text:`WITH required AS (
         SELECT relation, privilege, to_regclass(relation) AS oid FROM (VALUES
+          ('opsdeck_server_grants','SELECT'),('opsdeck_server_grants','INSERT'),('opsdeck_server_grants','DELETE'),
           ('opsdeck_read_slots','SELECT'),('opsdeck_read_slots','INSERT'),('opsdeck_read_slots','UPDATE'),('opsdeck_read_slots','DELETE'),
           ('opsdeck_monitor_leases','SELECT'),('opsdeck_monitor_leases','INSERT'),('opsdeck_monitor_leases','UPDATE'),
           ('opsdeck_monitor_samples','SELECT'),('opsdeck_monitor_samples','INSERT'),('opsdeck_monitor_samples','DELETE'),
@@ -104,7 +108,7 @@ export async function databaseReadiness(pool) {
     else throw error;
   }
   const missingMigrations = appliedMigrations === null ? null :
-    [1,2,3,4].filter(version => !appliedMigrations.includes(version));
+    [1,2,3,4,5].filter(version => !appliedMigrations.includes(version));
   return {
     ready:missingMigrations?.length === 0 && missingRelations.length === 0 && missingPrivileges.length === 0,
     appliedMigrations,missingMigrations,missingRelations,missingPrivileges
@@ -206,13 +210,26 @@ export function createStore(pool) {
       return pool.query('DELETE FROM opsdeck_read_slots WHERE workspace_id=$1 AND target_id=$2 AND holder=$3',[workspace,target,holder]);
     },
     async connections(db, workspace, user, role) {
-      return (await db.query(`SELECT ${projection} FROM opsdeck_connections c
-        WHERE c.workspace_id = $1 AND c.provider = $2 AND ${visible} ORDER BY c.label`,
-      [workspace,'digitalocean',providerAdmins.includes(role),user])).rows.map(publicConnection);
+      const {rows} = await db.query(`WITH inventory AS (
+        SELECT c.*, ${visible} AS full_access, ARRAY(SELECT g.server_id FROM opsdeck_server_grants g
+          WHERE $2::boolean AND g.workspace_id=c.workspace_id AND g.connection_id=c.id AND g.user_id=$4) AS server_ids
+        FROM opsdeck_connections c WHERE c.workspace_id=$1 AND c.provider IN ('digitalocean','aws')
+      ), authorized AS (
+        SELECT id,provider,label,environment,revision,credential_expires_at,last_checked_at,access_error,
+          full_access,resource_count,CASE WHEN full_access THEN resources ELSE
+            (SELECT jsonb_agg(server ORDER BY position) FROM jsonb_array_elements(resources) WITH ORDINALITY AS r(server,position)
+             WHERE server->>'id' = ANY(server_ids)) END AS resources
+        FROM inventory WHERE full_access OR cardinality(server_ids)>0
+      )
+      SELECT id,provider,label,environment,revision,credential_expires_at,last_checked_at,access_error,resources,
+        CASE WHEN full_access THEN resource_count ELSE jsonb_array_length(resources) END AS resource_count
+      FROM authorized WHERE resources IS NOT NULL ORDER BY label,id`,
+      [workspace,role==='viewer',providerAdmins.includes(role),user]);
+      return rows.map(publicConnection);
     },
     connection(db, workspace, id, user, role, lock = '') {
       return first(db, `SELECT c.* FROM opsdeck_connections c
-        WHERE c.workspace_id = $1 AND c.id = $2 AND c.provider = 'digitalocean' AND ${visible}${lock === 'write' ? ' FOR UPDATE OF c' : ''}`,
+        WHERE c.workspace_id = $1 AND c.id = $2 AND c.provider IN ('digitalocean','aws') AND ${visible}${lock === 'write' ? ' FOR UPDATE OF c' : ''}`,
       [workspace,id,providerAdmins.includes(role),user]).then(row => requireRow(row, 'Connection not found.'));
     }
   };

@@ -25,16 +25,16 @@ Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy and a tru
 | Page | Data and actions |
 | --- | --- |
 | Overview | Authorized inventory and readable-source counts, provider snapshots, and GitHub workflow activity read in this session |
-| Infrastructure | DigitalOcean Droplet snapshots, scoped refresh, connection setup and member access |
+| Infrastructure | AWS EC2 and DigitalOcean Droplet snapshots, scoped refresh, role enrollment and per-server viewer access |
 | Databases | Read-only access to enrolled PostgreSQL and MongoDB sources, with separate metadata and query grants |
 | Deployments | GitHub Actions runs and job attempts for enrolled repositories |
 | Monitoring and Alerts | Enrolled endpoint checks, optional AWS evidence, incident response and configured email delivery |
 | Audit log and Settings | Scoped audit activity, connections, invitations and member roles |
 | Storage and Operations | Unavailable in the live console |
 
-**Reload overview** reads scoped summaries from OpsDeck. Overview revalidates while visible and uses the current session’s summaries during navigation. Use **Infrastructure → Refresh from provider** to check DigitalOcean. Inventory counts are deduplicated across visible snapshots, with per-connection coverage and last successful check shown separately. The console clears protected data on scope changes, expiry and sign-out. Theme and widget layout are the live console's browser preferences. First open the app online to update any old OpsDeck service worker and enable the disconnected screen.
+**Reload overview** reads scoped summaries from OpsDeck. Overview revalidates while visible and uses the current session’s summaries during navigation. Use **Infrastructure → Refresh from provider** to check EC2 or Droplets. Inventory counts are deduplicated across visible snapshots, with per-connection coverage and last successful check shown separately. The console clears protected data on scope changes, expiry and sign-out. Theme and widget layout are the live console's browser preferences. First open the app online to update any old OpsDeck service worker and enable the disconnected screen.
 
-The deployed v0.5 console uses schema version 4. See the [source enrollment guide](deploy/sources.md) for current database and GitHub access and the [management roadmap](ROADMAP.md) for the DigitalOcean and AWS delivery phases.
+The deployed v0.5 console uses schema version 4. This v0.6A server inventory change requires migration 5. [AWS role enrollment and release verification](deploy/infrastructure.md) · [Database and GitHub enrollment](deploy/sources.md) · [Management roadmap](ROADMAP.md)
 
 ### Deploy
 
@@ -50,14 +50,14 @@ For a standalone staging server, use the [Docker Compose deployment](deploy/READ
 
 ### Access and credentials
 
-- The owner manages invitations and roles. Owners and admins configure, replace, disconnect, and share connections. Operators can refresh assigned inventory. Viewers see cached inventory for assigned connections. Auditors see scoped audit events. The approver role is reserved for a later change-approval workflow.
-- Identity is based on the verified OIDC issuer and subject. Sessions use opaque, server-stored token hashes, expire after eight hours, and expire after 30 minutes of inactivity. The API derives workspace membership and connection access from PostgreSQL on each request. Provider permissions remain independently scoped in DigitalOcean.
+- The owner manages invitations and roles. Owners and admins configure, replace, disconnect, and share connections. Operators can refresh assigned inventory. Viewers see cached inventory for assigned connections or individually shared servers. Auditors see scoped audit events. The approver role is reserved for a later change-approval workflow.
+- Identity is based on the verified OIDC issuer and subject. Sessions use opaque, server-stored token hashes, expire after eight hours, and expire after 30 minutes of inactivity. The API derives workspace membership and connection access from PostgreSQL on each request. Provider permissions are scoped by the DigitalOcean token or registered AWS role.
 - The database contains ciphertext, timestamps and sanitized inventory snapshots. AES-256-GCM binds each token to its workspace, connection, provider and key version. Connections use a stable UUID and a revision for concurrent changes. Record token expiry if known. Disconnect removes the saved connection. Revoke the token at DigitalOcean to end its provider access.
 - To rekey, add a new key version and set it active consistently across app replicas. Keep the old keys loaded, then run `npm run team:rekey`. Retain old keys according to the backup retention and restore policy until affected snapshots have expired or been retired. Restore into an isolated environment first. To move a v0.3 connection to the team runtime, enroll a fresh scoped token in the team console.
 
 ### Verify
 
-Run `npm test`. Set `OPSDECK_TEST_DATABASE_URL` to an isolated PostgreSQL database to also run the team integration test. The test creates and drops its own schema and exercises owner sign-in, invited user access, provider credential protection, revocation, and audit events with a controlled identity provider and DigitalOcean fixture.
+Run `npm test`. Set `OPSDECK_TEST_DATABASE_URL` to an isolated PostgreSQL database to also run the team integration test. The test creates and drops its own schema and exercises owner sign-in, invited user access, provider credential protection, revocation, and audit events with a controlled identity provider and AWS and DigitalOcean fixtures.
 
 ## v0.5 endpoint monitoring
 

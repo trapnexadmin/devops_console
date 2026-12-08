@@ -69,7 +69,7 @@ test('upgrade v1, enroll, grant, inspect and revoke sources through the Team API
   await db.query('INSERT INTO opsdeck_connection_grants VALUES ($1,$2,$3)',[workspace,droplet.id,originalViewer]);
   await migrate(db,'Do not replace workspace');
   await migrate(db,'Idempotent');
-  assert.deepEqual((await db.query('SELECT version FROM opsdeck_team_migrations ORDER BY version')).rows,[{version:1},{version:2},{version:3},{version:4}]);
+  assert.deepEqual((await db.query('SELECT version FROM opsdeck_team_migrations ORDER BY version')).rows,[{version:1},{version:2},{version:3},{version:4},{version:5}]);
   await db.query((await migration('staging-runtime-grants.sql')).replaceAll('opsdeck_runtime',role));
   await assert.rejects(runtime.query("UPDATE opsdeck_audit_events SET outcome='success'"),{code:'42501'});
   const store = createStore(runtime);

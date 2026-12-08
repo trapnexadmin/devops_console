@@ -47,6 +47,7 @@ export function memberActions(store) {
         if (nextRole === null) {
           await db.query('DELETE FROM opsdeck_memberships WHERE workspace_id=$1 AND user_id=$2',[workspace,target]);
         } else if (nextRole !== member.role) {
+          await db.query('DELETE FROM opsdeck_server_grants WHERE workspace_id=$1 AND user_id=$2',[workspace,target]);
           await db.query('DELETE FROM opsdeck_connection_grants WHERE workspace_id=$1 AND user_id=$2',[workspace,target]);
           await db.query('UPDATE opsdeck_memberships SET role=$1 WHERE workspace_id=$2 AND user_id=$3',[nextRole,workspace,target]);
         }

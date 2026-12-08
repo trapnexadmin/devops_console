@@ -1,3 +1,4 @@
+import { listEc2 as awsInventory } from './aws-inventory.mjs';
 import { randomUUID } from 'node:crypto';
 import { audit, providerAdmins, publicConnection, grantRoles } from './store.mjs';
 import { requireRow, TeamError } from './errors.mjs';
@@ -20,15 +21,18 @@ function connectionValues(input) {
   }
   return { token: input.token, expiresAt };
 }
-function safeInventory(items) {
+function awsBinding({roleArn,region,externalId}) {
+  return JSON.stringify([roleArn,region,externalId]);
+}
+function safeInventory(items, aws = false) {
   const resources = items.slice(0, 1000).map(i => ({
-    id: i.id, name: String(i.name).slice(0, 256), region: String(i.region).slice(0, 50),
+    id: i.id, ...(aws ? {account:i.account} : {}), name: String(i.name).slice(0, 256), region: String(i.region).slice(0, 50),
     state: String(i.state).slice(0, 50), size: String(i.size).slice(0, 100)
   }));
   return { count: items.length, resources: JSON.stringify(resources) };
 }
 
-export function connectionActions(store, vault, listDroplets) {
+export function connectionActions(store, vault, listDroplets, registrations = new Map(), listEc2 = awsInventory) {
   const within = (actor, workspace, roles, action) => store.within(actor, workspace, roles, action);
   async function discover(token) {
     try { return safeInventory(await listDroplets(token)); }
@@ -55,30 +59,41 @@ export function connectionActions(store, vault, listDroplets) {
     }
   }
   const actions = {
+    awsOptions(actor, workspace) {
+      return within(actor,workspace,providerAdmins,async () =>
+        [...registrations.values()].filter(entry=>entry.workspace===workspace));
+    },
     list(actor, workspace) {
       return within(actor, workspace, inventoryReaders, (db, role) => store.connections(db, workspace, actor, role));
     },
     async create(actor, workspace, input) {
       await within(actor, workspace, providerAdmins, async () => {});
-      const label = typeof input?.label === 'string' ? input.label.trim() : '';
-      if (!label || label.length > 100 || !environments.includes(input.environment)) {
+      const provider = input?.provider ?? 'digitalocean';
+      if (!['digitalocean','aws'].includes(provider)) throw new TeamError(400,'Unknown infrastructure provider.');
+      if (provider === 'aws' && typeof input.registration !== 'string') throw new TeamError(400,'Choose an AWS registration.');
+      const aws = provider === 'aws' && requireRow(registrations.get(workspace+'/'+input.registration),'AWS registration unavailable.');
+      const label = aws ? aws.label : input?.label;
+      const environment = aws ? aws.environment : input?.environment;
+      if (typeof label !== 'string' || !label.trim() || label.trim().length > 100 || !environments.includes(environment)) {
         throw new TeamError(400, 'Enter a label and a valid environment.');
       }
-      const { token, expiresAt } = connectionValues(input);
-      const row = { id: randomUUID(), workspace_id: workspace, provider: 'digitalocean' };
-      const { count, resources } = await verify(actor, workspace, providerAdmins, row.id, 'connection.create', () => discover(token));
+      const { token, expiresAt } = aws ? {token:awsBinding(aws),expiresAt:null} : connectionValues(input);
+      const row = { id: randomUUID(), workspace_id: workspace, provider };
+      const { count, resources } = await verify(actor, workspace, providerAdmins, row.id, 'connection.create', async () =>
+        aws ? safeInventory(await listEc2(aws),true) : discover(token));
       const sealed = vault.seal(row, token);
       return within(actor, workspace, providerAdmins, async db => {
         const { rows } = await db.query(`INSERT INTO opsdeck_connections
-          (id,workspace_id,provider,label,environment,key_version,ciphertext,credential_expires_at,last_checked_at,resource_count,resources)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10) RETURNING *`,
-        [row.id,workspace,row.provider,label,input.environment,sealed.key_version,sealed.ciphertext,expiresAt,count,resources]);
+          (id,workspace_id,provider,label,environment,key_version,ciphertext,credential_expires_at,last_checked_at,resource_count,resources,aws_registration)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10,$11) RETURNING *`,
+        [row.id,workspace,row.provider,label.trim(),environment,sealed.key_version,sealed.ciphertext,expiresAt,count,resources,aws ? aws.id : null]);
         await audit(db,workspace,actor,'connection.create',row.id);
         return publicConnection(rows[0]);
       });
     },
     async rotate(actor, workspace, id, input) {
       const row = await within(actor, workspace, providerAdmins, (db, role) => store.connection(db,workspace,id,actor,role));
+      if (row.provider === 'aws') throw new TeamError(400,'Disconnect and enroll the new AWS role.');
       const { token, expiresAt } = connectionValues(input);
       const { count, resources } = await verify(actor, workspace, providerAdmins, id, 'connection.rotate', () => discover(token));
       const sealed = vault.seal(row, token);
@@ -99,6 +114,12 @@ export function connectionActions(store, vault, listDroplets) {
         let token;
         try { token = vault.open(row); }
         catch { throw new TeamError(424, 'The saved connection could not be opened. Ask an admin to replace its credentials.'); }
+        if (row.provider === 'aws') {
+          const entry = registrations.get(workspace+'/'+row.aws_registration);
+          if (!entry || awsBinding(entry) !== token ||
+              entry.environment !== row.environment) throw new TeamError(424,'AWS registration changed. Enroll the connection again.');
+          return safeInventory(await listEc2(entry),true);
+        }
         return discover(token);
       }, row.revision);
       return within(actor, workspace, operators, async (db, role) => {
@@ -120,26 +141,38 @@ export function connectionActions(store, vault, listDroplets) {
     },
     access(actor, workspace, id) {
       return within(actor,workspace,providerAdmins,async (db,role) => {
-        await store.connection(db,workspace,id,actor,role);
-        return (await db.query('SELECT user_id FROM opsdeck_connection_grants WHERE workspace_id=$1 AND connection_id=$2',
-          [workspace,id])).rows.map(row => row.user_id);
+        const row = await store.connection(db,workspace,id,actor,role);
+        const whole = await db.query('SELECT user_id FROM opsdeck_connection_grants WHERE workspace_id=$1 AND connection_id=$2',[workspace,id]);
+        const scoped = await db.query('SELECT user_id,server_id FROM opsdeck_server_grants WHERE workspace_id=$1 AND connection_id=$2',[workspace,id]);
+        return {userIds:whole.rows.map(grant=>grant.user_id),serverGrants:scoped.rows,resources:row.resources.map(({id,name})=>({id,name}))};
       });
     },
-    grant(actor, workspace, id, memberId, enabled) {
+    grant(actor, workspace, id, memberId, enabled, serverIds) {
       return within(actor,workspace,providerAdmins,async (db,role) => {
-        await store.connection(db,workspace,id,actor,role,'write');
+        const row = await store.connection(db,workspace,id,actor,role,'write');
+        const args = [workspace,id,memberId];
+        await db.query('DELETE FROM opsdeck_server_grants WHERE workspace_id=$1 AND connection_id=$2 AND user_id=$3',args);
         if (enabled) {
           const { rows } = await db.query('SELECT role FROM opsdeck_memberships WHERE workspace_id=$1 AND user_id=$2 FOR SHARE',
             [workspace,memberId]);
           const member = requireRow(rows[0],'Workspace member not found.');
           if (!grantRoles.includes(member.role)) throw new TeamError(400,'Connection grants apply to viewers and operators.');
-          await db.query('INSERT INTO opsdeck_connection_grants VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',[workspace,id,memberId]);
+          if (serverIds !== undefined) {
+            const available = new Set(row.resources.map(server=>String(server.id)));
+            if (member.role !== 'viewer' || !Array.isArray(serverIds) || serverIds.length > 1000 ||
+                !serverIds.every(server=>available.has(server))) throw new TeamError(400,'Select available servers for a viewer.');
+            await db.query('DELETE FROM opsdeck_connection_grants WHERE workspace_id=$1 AND connection_id=$2 AND user_id=$3',args);
+            await db.query('INSERT INTO opsdeck_server_grants SELECT $1,$2,$3,unnest($4::text[])',
+              [...args,[...new Set(serverIds)]]);
+          } else await db.query('INSERT INTO opsdeck_connection_grants VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',[workspace,id,memberId]);
         } else {
           await db.query('DELETE FROM opsdeck_connection_grants WHERE workspace_id=$1 AND connection_id=$2 AND user_id=$3',
             [workspace,id,memberId]);
         }
         await db.query('UPDATE opsdeck_connections SET revision=revision+1 WHERE workspace_id=$1 AND id=$2',[workspace,id]);
-        await audit(db,workspace,actor,enabled ? 'connection.grant' : 'connection.revoke',id + '/' + memberId);
+        await audit(db,workspace,actor,serverIds !== undefined ? 'connection.server_access' :
+          enabled ? 'connection.grant' : 'connection.revoke',id + '/' + memberId,'success',
+          serverIds !== undefined ? {serverIds:[...new Set(serverIds)]} : {});
       });
     }
   };
