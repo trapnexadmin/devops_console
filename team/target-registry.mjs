@@ -86,7 +86,7 @@ export async function loadTargetRegistry(text, control = {}) {
   let config;
   try { config = JSON.parse(text); }
   catch { throw new ConfigurationError('OPSDECK_TARGET_REGISTRY must be JSON.'); }
-  requireConfig(allowedKeys(config,['limits','targets','monitors','awsInventory']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
+  requireConfig(allowedKeys(config,['limits','targets','monitors','awsInventory','operationGrants']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
   if (config.limits !== undefined) {
     requireConfig(allowedKeys(config.limits,Object.keys(limits)),'unexpected limits');
     for (const [key,value] of Object.entries(config.limits)) {
@@ -143,5 +143,12 @@ export async function loadTargetRegistry(text, control = {}) {
     if (privateKey) target.privateKey = privateKey;
     targets.set(key,target);
   }
-  return { targets,limits,monitors:endpointRegistry(config.monitors),awsInventory:awsInventoryRegistry(config.awsInventory) };
+  const operationGrants = config.operationGrants ?? [];
+  requireConfig(Array.isArray(operationGrants) && operationGrants.length<=128 && operationGrants.every(g=>
+    allowedKeys(g,['workspace','connection','operator','server','actions']) &&
+    [g.workspace,g.connection,g.operator].every(value=>typeof value==='string' && uuid.test(value)) &&
+    typeof g.server==='string' && /^(?:[1-9][0-9]*|i-[a-f0-9]{8,17})$/.test(g.server) &&
+    Array.isArray(g.actions) && g.actions.length>0 && g.actions.every(a=>['start','stop','reboot'].includes(a))),
+    'invalid staging operation grant');
+  return { targets,limits,operationGrants,monitors:endpointRegistry(config.monitors),awsInventory:awsInventoryRegistry(config.awsInventory) };
 }

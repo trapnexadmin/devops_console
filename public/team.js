@@ -268,6 +268,18 @@ async function loadPage({focus = false} = {}) {
       await showOverview(content,{read,role,signal});
     } else if (page === 'monitoring' || page === 'alerts') {
       await showMonitoring(content,{page,route,read,role,workspace,signal});
+    } else if (page === 'operations') {
+      const {operations,options} = await read('/operations');
+      if (signal.aborted) return;
+      const staging = inEnvironment({environment:'staging'},state.environment);
+      content.innerHTML = wrap('Staging server requests','Approvals expire after 15 minutes. Approved requests can be dispatched by the staging executor.',
+        !staging ? '<p>No operations in this environment.</p>' :
+        options.flatMap(g=>g.actions.map(action=>button('request-operation',action+' · '+g.label+' · '+g.server,
+          [g.connection,g.server,action].join('/')))).join('') +
+        (operations.length ? operations.map(op=>'<article><p>'+esc(op.label)+' · '+esc(op.provider)+' · '+esc(op.server_id)+
+          ' · '+esc(op.action)+' · '+esc(op.status)+(op.provider_reference?' · '+esc(op.provider_reference):'')+'</p><small>Request '+esc(op.id)+' · Requested by '+esc(op.requester)+' · Expires '+esc(date(op.expires_at))+'</small>'+
+          (role==='approver' && op.status==='pending' ? button('approve-operation','Approve',op.id)+button('reject-operation','Reject',op.id) : '')+'</article>').join('') :
+          '<p>No staging requests.</p>'));
     } else if (page === 'infrastructure') {
       const {connections} = await read('/connections');
       if (signal.aborted) return;
@@ -416,6 +428,13 @@ async function runAction(target) {
   target.disabled = true;
   const {signal} = pageLoad;
   try {
+    if (act === 'request-operation') {
+      const [connection,server,action] = id.split('/');
+      await api(workspacePath('/operations'),'POST',{connection,server,action},signal);
+    }
+    if (act === 'approve-operation' || act === 'reject-operation') {
+      await api(workspacePath('/operations/'+id+'/'+(act==='approve-operation'?'approved':'rejected')),'POST',undefined,signal);
+    }
     if (act === 'connect-aws') {
       const {registrations} = await api(workspacePath('/aws-registrations'),'GET',undefined,signal);
       if (signal.aborted) return;

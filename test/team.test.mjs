@@ -12,6 +12,7 @@ import { inventoryOverview } from '../public/team-inventory.js';
 import { createStore, migrate, rekey } from '../team/store.mjs';
 import { createVault } from '../team/vault.mjs';
 import { TeamError } from '../team/errors.mjs';
+import { executeApproved } from '../team/operation-executor.mjs';
 import { InventoryError } from '../server/digitalocean.mjs';
 
 const origin = 'https://opsdeck.example';
@@ -171,10 +172,10 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
       return { subject,issuer,email:subject === 'unverified' ? null : subject + '@example.com' };
     }
   };
-  const awsInventory = new Map();
+  const awsInventory = new Map(), operationGrants=[];
   let awsDenied = false;
   const handle = createTeamHandler({
-    registry:{awsInventory,targets:new Map()},
+    registry:{awsInventory,operationGrants,targets:new Map()},
     listEc2:async entry=>{
       if (awsDenied) throw new TeamError(424,'AWS rejected the inventory role.');
       return ['allowed','hidden'].map((name,i)=>({id:'i-'+i,name:entry.id+'-'+name,
@@ -279,6 +280,36 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
   assert.equal((await call(path+'/refresh',{method:'POST',cookie:viewer})).status,403);
   assert.equal((await call(path+'/refresh',{method:'POST',cookie:operator})).status,200);
   assert.equal((await call(path+'/refresh',{method:'POST',cookie:owner})).status,200);
+
+  await call(rootPath+'/invitations',{method:'PUT',cookie:owner,body:{email:'reviewer@example.com',role:'approver'}});
+  const reviewer=(await login('reviewer')).cookie;
+  const opPath=rootPath+'/operations';
+  const opBody={connection:info.id,server:'12',action:'start'};
+  const requestOp=()=>call(opPath,{method:'POST',cookie:operator,body:opBody});
+  assert.equal((await requestOp()).status,403);
+  operationGrants.push({workspace:workspace.id,operator:operatorId,connection:info.id,server:'12',actions:['start']});
+  assert.equal((await call(opPath,{cookie:viewer})).status,403);
+  const requested=await requestOp();
+  assert.equal(requested.status,201);
+  let {id:opId}=await requested.json();
+  const approve=cookie=>call(opPath+'/'+opId+'/approved',{method:'POST',cookie});
+  assert.equal((await approve(operator)).status,403);
+  assert.equal((await approve(reviewer)).status,200);
+  assert.equal((await approve(reviewer)).status,409);
+  const binding={workspace:workspace.id,connection:info.id,provider:'digitalocean'};
+  let writes=0;
+  const dispatch=()=>executeApproved(runtime,opId,operationGrants,binding,async()=>{writes++;return 'fixture-receipt';});
+  await call(path+'/access/'+operatorId,{method:'DELETE',cookie:owner});
+  await assert.rejects(dispatch());
+  assert.equal(writes,0);
+  await call(path+'/access/'+operatorId,{method:'PUT',cookie:owner});
+  await assert.rejects(dispatch());
+  opId=(await (await requestOp()).json()).id;
+  assert.equal((await approve(reviewer)).status,200);
+  const races=await Promise.allSettled([dispatch(),dispatch()]);
+  assert.equal(races.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(writes,1);
+  assert.equal((await (await call(opPath,{cookie:operator})).json()).operations[0].status,'submitted');
 
   const secondWorkspace = randomUUID();
   await db.query('INSERT INTO opsdeck_workspaces VALUES ($1,$2,$3)',[secondWorkspace,'other','Other']);

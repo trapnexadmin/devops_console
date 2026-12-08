@@ -9,6 +9,8 @@ import { consoleHash, inEnvironment } from '../public/team-routes.js';
 import { environmentNames } from '../public/console-ui.js';
 import { monitoringActions } from './monitoring.mjs';
 
+import { operationActions } from './operations.mjs';
+
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const routePattern = new RegExp('^/team/api/workspaces/(' + uuid + ')(/.*)$');
 const connectionPattern = new RegExp('^/connections/(' + uuid + ')(?:/(refresh|access|server-access)(?:/(' + uuid + '))?)?$');
@@ -92,6 +94,7 @@ function method(request, ...allowed) {
 export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, registry, sourceAdapters, listDroplets = providerInventory, listEc2,
   onError = () => {} }) {
   const connection = connectionActions(store,vault,listDroplets,registry?.awsInventory,listEc2);
+  const operations = operationActions(store,registry?.operationGrants);
   const members = memberActions(store);
   const sources = sourceActions(store,vault,registry,sourceAdapters);
   const monitoring = monitoringActions(store,registry?.monitors);
@@ -240,6 +243,16 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
         return json(await sources.read(ctx,id,action,await readJson(request)));
       }
       return json({ok:true});
+    }
+    if (path === '/operations') {
+      method(request,'GET','POST');
+      return request.method==='GET' ? json(await operations.list(actor,workspace)) :
+        json(await operations.request(actor,workspace,await readJson(request)),201);
+    }
+    const review = path.match(new RegExp('^/operations/('+uuid+')/(approved|rejected)$'));
+    if (review) {
+      method(request,'POST');
+      return json(await operations.review(actor,workspace,review[1],review[2]));
     }
     if (path === '/aws-registrations') {
       method(request,'GET');

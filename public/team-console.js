@@ -13,7 +13,7 @@ const descriptions = {
   storage:{ description:'Volume and storage snapshot operations.', unavailable:'Storage is not connected to this workspace.' },
   monitoring:{ description:'Endpoint availability and response times.', permits:canBrowse },
   alerts:{ description:'Investigate and acknowledge endpoint incidents.', permits:canBrowse },
-  operations:{ description:'Track approved infrastructure and deployment changes.', unavailable:'Controlled operations are not enabled for this workspace.' },
+  operations:{ description:'Track approved infrastructure and deployment changes.', permits:role=>['operator','approver','owner','admin','auditor'].includes(role) },
   audit:{ description:'Workspace-wide activity and read evidence.', permits:canAudit },
   settings:{ description:'Manage connections, members and workspace access.', permits:canManage }
 };
