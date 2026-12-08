@@ -6,6 +6,8 @@ Migration 6 adds the request ledger. Follow the existing publish-before-migrate 
 GRANT SELECT, INSERT, UPDATE ON opsdeck_operations TO ops_user;
 ```
 
+With the migration document configured, run **migrate-existing** in GitHub Actions to apply migration 6, grant the runtime privileges, and check readiness as `ops_user`. [AWS migration workflow](aws/publish-before-migrate.md)
+
 Check readiness as the runtime role for migrations 1–6. Keep the v0.6A registry with its image for rollback.
 
 ## Authorize a staging server
