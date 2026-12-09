@@ -24,7 +24,7 @@ function requireIdentity(raw) {
     environments.includes(raw.environment),'invalid target identity, label or environment');
 }
 const hostname = value => value.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part));
-function awsRole({roleArn,region}) {
+export function awsRole({roleArn,region}) {
   return typeof roleArn === 'string' && roleArn.length <= 512 &&
     /^arn:aws:iam::[0-9]{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]+$/.test(roleArn) &&
     typeof region === 'string' &&

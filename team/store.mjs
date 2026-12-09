@@ -28,6 +28,7 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
   const incidentEvidence = await readFile(new URL('./migrations/004_team_incident_evidence.sql', import.meta.url), 'utf8');
   const infrastructure = await readFile(new URL('./migrations/005_team_infrastructure.sql', import.meta.url), 'utf8');
   const operations = await readFile(new URL('./migrations/006_operations.sql', import.meta.url), 'utf8');
+  const onboarding = await readFile(new URL('./migrations/007_guided_connections.sql', import.meta.url), 'utf8');
   const grants = stagingGrants
     ? await readFile(new URL('./migrations/staging-runtime-grants.sql', import.meta.url), 'utf8')
     : null;
@@ -58,6 +59,10 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
     if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version=6')).rowCount) {
       await db.query(operations);
       await db.query('INSERT INTO opsdeck_team_migrations VALUES (6)');
+    }
+    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version=7')).rowCount) {
+      await db.query(onboarding);
+      await db.query('INSERT INTO opsdeck_team_migrations VALUES (7)');
     }
     await db.query(
       "INSERT INTO opsdeck_workspaces (id, slug, name) VALUES ($1, 'primary', $2) ON CONFLICT (slug) DO NOTHING",
@@ -114,7 +119,7 @@ export async function databaseReadiness(pool) {
     else throw error;
   }
   const missingMigrations = appliedMigrations === null ? null :
-    [1,2,3,4,5,6].filter(version => !appliedMigrations.includes(version));
+    [1,2,3,4,5,6,7].filter(version => !appliedMigrations.includes(version));
   return {
     ready:missingMigrations?.length === 0 && missingRelations.length === 0 && missingPrivileges.length === 0,
     appliedMigrations,missingMigrations,missingRelations,missingPrivileges

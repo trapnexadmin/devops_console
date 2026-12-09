@@ -34,12 +34,17 @@ export async function readInstances(target, client) {
 
 export async function listEc2(target) {
   const config = {region:target.region,maxAttempts:2,requestHandler:{connectionTimeout:1500,requestTimeout:5000,throwOnRequestTimeout:true}};
-  const credentials = fromTemporaryCredentials({clientConfig:config,params:inventorySession(target)});
+  let credentials;
+  try {
+    credentials = await fromTemporaryCredentials({clientConfig:config,params:inventorySession(target)})();
+  } catch {
+    throw new TeamError(424,'AWS role assumption failed. Check the runtime role, target trust policy and external ID.');
+  }
   const client = new EC2Client({...config,credentials});
   try { return await readInstances(target,client); }
   catch (error) {
     if (['AccessDenied','AccessDeniedException','UnauthorizedOperation','AuthFailure','ExpiredToken'].includes(error.name)) {
-      throw new TeamError(424,'AWS rejected the inventory role. Check its trust, external ID and EC2 read permission.');
+      throw new TeamError(424,'AWS accepted the role but denied EC2 inventory. Check ec2:DescribeInstances in the selected region.');
     }
     throw new TeamError(502,'AWS discovery did not complete.');
   } finally { client.destroy(); }

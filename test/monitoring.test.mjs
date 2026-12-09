@@ -203,7 +203,7 @@ test('PostgreSQL persists one incident, scopes its API and discards collectors t
   const store = createStore(runtime);
   assert.ok(await store.ready());
   assert.deepEqual(await databaseReadiness(runtime),{
-    ready:true,appliedMigrations:[1,2,3,4,5,6],missingMigrations:[],missingRelations:[],missingPrivileges:[]
+    ready:true,appliedMigrations:[1,2,3,4,5,6,7],missingMigrations:[],missingRelations:[],missingPrivileges:[]
   });
   await db.query('DELETE FROM opsdeck_team_migrations WHERE version=3');
   assert.deepEqual((await databaseReadiness(runtime)).missingMigrations,[3]);

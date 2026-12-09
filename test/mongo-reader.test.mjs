@@ -17,7 +17,8 @@ const authInfo = {
   authenticatedUserPrivileges:[{resource:{db:'observations',collection:'records'},actions:['find','listIndexes']}]
 };
 
-function fixture({auth = authInfo,collections = [{name:'records',type:'collection'}],indexes = [],docs = [],onNext,commandError} = {}) {
+function fixture({auth = authInfo,collections = [{name:'records',type:'collection'}],indexes = [],docs = [],onNext,commandError,
+  resolveAtlas,hello} = {}) {
   const calls = [], cursors = [];
   let closed = 0;
   const cursor = (kind,items) => {
@@ -36,6 +37,7 @@ function fixture({auth = authInfo,collections = [{name:'records',type:'collectio
         async command(command,options) {
           calls.push({kind:'command',command,options});
           if (commandError) throw commandError;
+          if (command.hello) return hello(uri);
           return {authInfo:auth};
         },
         listCollections(filter,options) { calls.push({kind:'collections',filter,options}); return cursor('collections',collections); },
@@ -48,10 +50,31 @@ function fixture({auth = authInfo,collections = [{name:'records',type:'collectio
         }
       };
     }};
-  });
+  },resolveAtlas);
   return {calls,cursors,read:(operation,body = {},options,t = target) => read(t,'fixture-password',operation,body,options),
     closed:() => closed};
 }
+
+test('guided Atlas reads select a primary from fresh SRV results and keep TLS verification',async () => {
+  const first = {host:'first.fixture.mongodb.net',port:27017}, second = {host:'second.fixture.mongodb.net',port:27017};
+  let primary = second.host, discoveries = 0;
+  const f = fixture({resolveAtlas:async () => {
+    discoveries++;
+    return [first,second];
+  },hello:uri => ({isWritablePrimary:new URL(uri).hostname === primary})});
+  const atlas = {...target,host:'cluster.fixture.mongodb.net',guided:true};
+  assert.deepEqual(await f.read('test',{},undefined,atlas),{ok:true});
+  primary = first.host;
+  await f.read('metadata',{},undefined,atlas);
+  assert.equal(discoveries,2);
+  const clients = f.calls.filter(entry=>entry.kind==='client');
+  assert.deepEqual(clients.map(entry=>entry.uri),
+    ['mongodb://first.fixture.mongodb.net:27017/','mongodb://second.fixture.mongodb.net:27017/',
+      'mongodb://first.fixture.mongodb.net:27017/']);
+  assert.ok(clients.every(({options})=>options.directConnection && options.tls && options.rejectUnauthorized &&
+    typeof options.lookup === 'function'));
+  assert.equal(f.closed(),3);
+});
 
 test('rejects non-find operations, unchecked namespaces, operators, destinations and excessive inputs before connecting',async () => {
   const f = fixture();

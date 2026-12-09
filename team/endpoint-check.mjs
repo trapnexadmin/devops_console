@@ -9,6 +9,8 @@ for (const [network,prefix] of [
   ['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',3]
 ]) nonPublic.addSubnet(network,prefix,'ipv4');
 
+export const isPublicIPv4 = address => isIPv4(address) && !nonPublic.check(address);
+
 async function resolvePublicAddress(hostname,signal) {
   const resolver = new Resolver({timeout:1500,tries:2});
   const cancel = () => resolver.cancel();
@@ -49,7 +51,7 @@ export async function checkEndpoint(target,stop, {resolve = resolvePublicAddress
   try {
     signal.throwIfAborted();
     const addresses = await resolve(target.hostname,signal);
-    if (!addresses.length || addresses.length > 16 || addresses.some(ip => !isIPv4(ip) || nonPublic.check(ip))) {
+    if (!addresses.length || addresses.length > 16 || addresses.some(ip => !isPublicIPv4(ip))) {
       return observation('destination');
     }
     resolving = false;

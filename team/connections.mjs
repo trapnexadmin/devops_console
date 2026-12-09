@@ -2,6 +2,7 @@ import { listEc2 as awsInventory } from './aws-inventory.mjs';
 import { randomUUID } from 'node:crypto';
 import { audit, providerAdmins, publicConnection, grantRoles } from './store.mjs';
 import { requireRow, TeamError } from './errors.mjs';
+import { guidedAwsTarget } from './guided-connections.mjs';
 
 export const inventoryReaders = [...providerAdmins, ...grantRoles];
 const operators = [...providerAdmins, 'operator'];
@@ -70,8 +71,16 @@ export function connectionActions(store, vault, listDroplets, registrations = ne
       await within(actor, workspace, providerAdmins, async () => {});
       const provider = input?.provider ?? 'digitalocean';
       if (!['digitalocean','aws'].includes(provider)) throw new TeamError(400,'Unknown infrastructure provider.');
-      if (provider === 'aws' && typeof input.registration !== 'string') throw new TeamError(400,'Choose an AWS registration.');
-      const aws = provider === 'aws' && requireRow(registrations.get(workspace+'/'+input.registration),'AWS registration unavailable.');
+      const guided = provider === 'aws' && Object.hasOwn(input,'guided');
+      if (guided && (!input.guided || typeof input.guided !== 'object' || Array.isArray(input.guided) ||
+          Object.keys(input).some(key => !['provider','guided'].includes(key)))) {
+        throw new TeamError(400,'Enter the guided AWS role details.');
+      }
+      if (provider === 'aws' && !guided && typeof input.registration !== 'string') {
+        throw new TeamError(400,'Choose an AWS registration.');
+      }
+      const aws = provider === 'aws' && (guided ? guidedAwsTarget(workspace,input.guided) :
+        requireRow(registrations.get(workspace+'/'+input.registration),'AWS registration unavailable.'));
       const label = aws ? aws.label : input?.label;
       const environment = aws ? aws.environment : input?.environment;
       if (typeof label !== 'string' || !label.trim() || label.trim().length > 100 || !environments.includes(environment)) {
@@ -84,9 +93,12 @@ export function connectionActions(store, vault, listDroplets, registrations = ne
       const sealed = vault.seal(row, token);
       return within(actor, workspace, providerAdmins, async db => {
         const { rows } = await db.query(`INSERT INTO opsdeck_connections
-          (id,workspace_id,provider,label,environment,key_version,ciphertext,credential_expires_at,last_checked_at,resource_count,resources,aws_registration)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10,$11) RETURNING *`,
-        [row.id,workspace,row.provider,label.trim(),environment,sealed.key_version,sealed.ciphertext,expiresAt,count,resources,aws ? aws.id : null]);
+          (id,workspace_id,provider,label,environment,key_version,ciphertext,credential_expires_at,last_checked_at,resource_count,resources,aws_registration,guided_target)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10,$11,$12)
+          ON CONFLICT (workspace_id,aws_registration) DO NOTHING RETURNING *`,
+        [row.id,workspace,row.provider,label.trim(),environment,sealed.key_version,sealed.ciphertext,expiresAt,count,resources,
+          aws ? aws.id : null,guided ? aws : null]);
+        if (!rows.length) throw new TeamError(409,'This AWS role and region are already connected for the selected environment.');
         await audit(db,workspace,actor,'connection.create',row.id);
         return publicConnection(rows[0]);
       });
@@ -115,7 +127,7 @@ export function connectionActions(store, vault, listDroplets, registrations = ne
         try { token = vault.open(row); }
         catch { throw new TeamError(424, 'The saved connection could not be opened. Ask an admin to replace its credentials.'); }
         if (row.provider === 'aws') {
-          const entry = registrations.get(workspace+'/'+row.aws_registration);
+          const entry = row.guided_target ?? registrations.get(workspace+'/'+row.aws_registration);
           if (!entry || awsBinding(entry) !== token ||
               entry.environment !== row.environment) throw new TeamError(424,'AWS registration changed. Enroll the connection again.');
           return safeInventory(await listEc2(entry),true);

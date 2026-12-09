@@ -449,14 +449,24 @@ async function runAction(target) {
       await api(workspacePath('/operations/'+id+'/'+(act==='approve-operation'?'approved':'rejected')),'POST',undefined,signal);
     }
     if (act === 'connect-aws') {
-      const {registrations} = await api(workspacePath('/aws-registrations'),'GET',undefined,signal);
+      const {registrations,externalId} = await api(workspacePath('/aws-registrations'),'GET',undefined,signal);
       if (signal.aborted) return;
-      show('Connect AWS',registrations.length ? registrations.map(entry =>
+      const existing = registrations.map(entry =>
         '<form method="post" class="team-form" data-aws-registration="' + esc(entry.id) + '"><h3>' + esc(entry.label) +
         '</h3><p>' + esc(entry.environment) + ' · ' + esc(entry.region) + '</p><p>Read role <code>' + esc(entry.roleArn) +
         '</code></p><p>Trust policy external ID <code>' + esc(entry.externalId) + '</code></p>' +
-        '<button class="btn primary">Verify role and connect</button><p role="alert"></p></form>').join('') :
-        '<p>No AWS inventory roles are registered for this workspace. Add a workspace role to the deployment target registry and reload the service.</p>');
+        '<button class="btn primary">Verify role and connect</button><p role="alert"></p></form>').join('');
+      const environments = Object.entries(environmentNames).filter(([value])=>value!=='all').map(([value,label])=>
+        '<option value="'+value+'"'+(value===(state.environment==='all'?'staging':state.environment)?' selected':'')+'>'+esc(label)+'</option>');
+      show('Connect AWS',existing+'<form method="post" class="team-form" data-aws-setup>'+
+        '<h3>Connect a new EC2 inventory role</h3>'+
+        '<p>Allow <code>sts:AssumeRole</code> on this ARN in the OpsDeck runtime role policy. In the target role trust policy, allow the runtime role and require the external ID below. Grant the target role <code>ec2:DescribeInstances</code> in the selected region.</p>'+
+        '<label class="team-control">Trust policy external ID<input readonly value="'+esc(externalId)+'"></label>'+
+        '<label class="team-control">IAM role ARN<input name="roleArn" placeholder="arn:aws:iam::123456789012:role/OpsDeckEc2Inventory" maxlength="512" required></label>'+
+        '<label class="team-control">Label<input name="label" placeholder="AWS Mumbai" maxlength="100" required></label>'+
+        '<label class="team-control">Region<input name="region" value="ap-south-1" maxlength="32" required></label>'+
+        '<label class="team-control">Environment<select name="environment">'+environments.join('')+'</select></label>'+
+        '<button class="btn primary">Verify new role and connect</button><p role="alert"></p></form>');
       return;
     }
     if (act === 'edit-servers') {
@@ -560,7 +570,8 @@ window.addEventListener('hashchange',()=>{
 document.addEventListener('submit',async event => {
   const form = event.target;
   const monitorRule = form.hasAttribute('data-monitor-rule'), incidentNote = form.hasAttribute('data-incident-note');
-  const awsForm = form.hasAttribute('data-aws-registration'), serverForm = form.hasAttribute('data-server-access');
+  const awsSetup = form.hasAttribute('data-aws-setup');
+  const awsForm = awsSetup || form.hasAttribute('data-aws-registration'), serverForm = form.hasAttribute('data-server-access');
   if (!awsForm && !serverForm && !monitorRule && !incidentNote && !['login-form','connection-form','invite-form'].includes(form.id)) return;
   event.preventDefault();
   const button = form.querySelector('button[type=submit],button');
@@ -577,7 +588,8 @@ document.addEventListener('submit',async event => {
     const values = Object.fromEntries(new FormData(form));
     if (awsForm || serverForm) {
       if (awsForm) {
-        await api(workspacePath('/connections'),'POST',{provider:'aws',registration:form.dataset.awsRegistration},signal);
+        const binding = awsSetup ? {guided:values} : {registration:form.dataset.awsRegistration};
+        await api(workspacePath('/connections'),'POST',{provider:'aws',...binding},signal);
       } else {
         const [connection,member] = form.dataset.serverAccess.split('/');
         await api(connectionPath(connection,'/server-access/'+member),'PUT',{serverIds:new FormData(form).getAll('server')},signal);

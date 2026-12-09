@@ -3,6 +3,7 @@ import { checkServerIdentity } from 'node:tls';
 import { BSON, MongoClient } from 'mongodb';
 import { TeamError } from './errors.mjs';
 import { pilotLimits } from './target-registry.mjs';
+import { atlasMembers, guidedAtlasLookup } from './guided-connections.mjs';
 
 const record = value => value !== null && typeof value === 'object' &&
   [null,Object.prototype].includes(Object.getPrototypeOf(value));
@@ -318,7 +319,7 @@ async function query(db,q,ctx) {
   return result;
 }
 
-export function createMongoReader(makeClient = (uri,options) => new MongoClient(uri,options)) {
+export function createMongoReader(makeClient = (uri,options) => new MongoClient(uri,options), resolveAtlas = atlasMembers) {
   return async function mongoRead(target,password,operation,input = {},{signal,limits:configured} = {}) {
     const limits = settings(configured), uri = endpoint(target,password);
     const expires = performance.now()+limits.ms, timer = AbortSignal.timeout(limits.ms);
@@ -336,12 +337,47 @@ export function createMongoReader(makeClient = (uri,options) => new MongoClient(
     let client;
     try {
       const ms = ctx.remaining();
-      client = makeClient(uri,{appName:'OpsDeck-MongoDB-reader',auth:{username:target.username,password},
+      const clientOptions = {appName:'OpsDeck-MongoDB-reader',auth:{username:target.username,password},
         authSource:target.authSource ?? target.database,directConnection:true,tls:true,rejectUnauthorized:true,
-        checkServerIdentity:(_host,cert) => checkServerIdentity(target.host,cert),...(target.ca ? {ca:target.ca} : {}),
+        ...(target.ca ? {ca:target.ca} : {}),
         readPreference:'primary',retryReads:false,retryWrites:false,minPoolSize:0,maxPoolSize:1,maxConnecting:1,
         connectTimeoutMS:ms,serverSelectionTimeoutMS:ms,socketTimeoutMS:ms,waitQueueTimeoutMS:ms,
-        mongodbLogComponentSeverities:{default:'off',command:'off',topology:'off',serverSelection:'off',connection:'off',client:'off'}});
+        mongodbLogComponentSeverities:{default:'off',command:'off',topology:'off',serverSelection:'off',connection:'off',client:'off'}};
+      if (target.guided) {
+        // Dial only approved SRV records. Never follow additional addresses advertised by a peer.
+        let sawSecondary = false, tlsRejected = false;
+        for (const {host,port} of await resolveAtlas(target.host,ctx.signal)) {
+          const probeMs = Math.min(ctx.remaining(),2500);
+          const candidate = makeClient(`mongodb://${host}:${port}/`,{...clientOptions,lookup:guidedAtlasLookup,
+            connectTimeoutMS:probeMs,serverSelectionTimeoutMS:probeMs,
+            checkServerIdentity:(_host,cert) => checkServerIdentity(host,cert)});
+          try {
+            const probeSignal = AbortSignal.any([ctx.signal,AbortSignal.timeout(probeMs)]);
+            const hello = await candidate.db(target.database).command({hello:1},{signal:probeSignal});
+            if (hello.isWritablePrimary || hello.msg === 'isdbgrid') {
+              client = candidate;
+              break;
+            }
+            sawSecondary = true;
+          } catch (error) {
+            const code = error?.cause?.code ?? error?.code;
+            if ([13,18].includes(Number(code))) {
+              fail(424,'MongoDB rejected the credentials or approved namespace permissions.');
+            }
+            tlsRejected ||= /CERT|TLS|SSL|VERIFY|ISSUER/.test(code ?? '');
+          } finally {
+            if (client !== candidate) await candidate.close().catch(() => {});
+          }
+        }
+        if (!client) {
+          ctx.remaining();
+          if (sawSecondary) fail(502,'MongoDB Atlas has no reachable primary or router. Try again after the cluster recovers.');
+          if (tlsRejected) fail(502,'Verified MongoDB Atlas TLS failed. Check the cluster hostname and certificate trust.');
+          fail(502,'MongoDB Atlas is unreachable. Check the project IP access list and network connectivity.');
+        }
+      } else {
+        client = makeClient(uri,{...clientOptions,checkServerIdentity:(_host,cert) => checkServerIdentity(target.host,cert)});
+      }
       const db = client.db(target.database);
       await verifyIdentity(db,target,ctx);
       await verifyCollections(db,objects,ctx);
