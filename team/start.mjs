@@ -35,8 +35,9 @@ async function start() {
   };
   const bootstrapSubject = await setting('OPSDECK_BOOTSTRAP_SUBJECT',false);
   const vault = await startupCheck('Invalid OPSDECK_ENCRYPTION_KEYS. Check the keyring JSON and active key.',openVault);
+  const controlDatabase = new pg.Client(pool.options).connectionParameters;
   const registry = await startupCheck('Check OPSDECK_TARGET_REGISTRY and its mounted files.',async () =>
-    loadTargetRegistry(await setting('OPSDECK_TARGET_REGISTRY',false),new pg.Client(pool.options).connectionParameters));
+    loadTargetRegistry(await setting('OPSDECK_TARGET_REGISTRY',false),controlDatabase));
   const ready = await startupCheck(
     'PostgreSQL readiness check failed. Check database connectivity, credentials, permissions, and migration.',
     () => store.ready()
@@ -47,7 +48,7 @@ async function start() {
     () => connectIdentity(identity)
   );
   const handler = createTeamHandler({
-    origin,secure,bootstrapSubject,oidc,store,vault,registry,
+    origin,secure,bootstrapSubject,oidc,store,vault,registry,controlDatabase,
     onError:() => process.stderr.write('An OpsDeck team request failed.\n')
   });
   const server = createServer({ requestTimeout:30000,headersTimeout:10000 },async (incoming,outgoing) => {

@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import pg from 'pg';
+import { guidedPostgresSocket } from './guided-connections.mjs';
 import Cursor from 'pg-cursor';
 import { parse } from 'pgsql-ast-parser';
 import { TeamError } from './errors.mjs';
@@ -322,6 +323,7 @@ export async function postgresRead(target,password,operation,input = {},{signal,
   if (performance.now() >= expires) throw timedOut();
   const db = new pg.Client({
     host:target.host,port:target.port,database,user:username,password,
+    ...(target.guided ? {stream:guidedPostgresSocket} : {}),
     ssl:{rejectUnauthorized:true,minVersion:'TLSv1.2',...(target.ca ? {ca:target.ca} : {})},sslnegotiation:'postgres',
     application_name:'opsdeck-pg-reader',client_encoding:'UTF8',replication:'false',enableChannelBinding:true,
     options:'-c search_path=pg_catalog -c default_transaction_read_only=on -c bytea_output=hex -c timezone=UTC -c datestyle=ISO,YMD -c client_connection_check_interval=100',

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { listDroplets as providerInventory } from '../server/digitalocean.mjs';
 import { connectionActions } from './connections.mjs';
+import { awsSetupExternalId } from './guided-connections.mjs';
 import { sourceActions } from './sources.mjs';
 import { memberActions, verifiedEmail } from './members.mjs';
 import { TeamError } from './errors.mjs';
@@ -94,12 +95,12 @@ async function readJson(request, maxBytes = 8192) {
 function method(request, ...allowed) {
   if (!allowed.includes(request.method)) throw new TeamError(405,'This method is unavailable.');
 }
-export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, registry, sourceAdapters, listDroplets = providerInventory, listEc2,
+export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, registry, controlDatabase, sourceAdapters, listDroplets = providerInventory, listEc2,
   managedDatabaseAdapters, onError = () => {} }) {
   const connection = connectionActions(store,vault,listDroplets,registry?.awsInventory,listEc2);
   const operations = operationActions(store,registry?.operationGrants);
   const members = memberActions(store);
-  const sources = sourceActions(store,vault,registry,sourceAdapters);
+  const sources = sourceActions(store,vault,registry,sourceAdapters,controlDatabase);
   const managedDatabases = managedDatabaseActions(store,registry,sources,managedDatabaseAdapters);
   const monitoring = monitoringActions(store,registry?.monitors);
   const sessionName = (secure ? '__Host-' : '') + 'opsdeck_session';
@@ -245,6 +246,11 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
         method(request,'POST');
         return json(await sources.test(ctx,await readJson(request)));
       }
+      if (path === '/sources/setup' || path === '/sources/setup/test') {
+        method(request,'POST');
+        const test = path.endsWith('/test');
+        return json(await sources.setup(ctx,await readJson(request,65536),test),test ? 200 : 201);
+      }
       const match = path.match(sourcePattern);
       if (!match) throw new TeamError(404,'Source route not found.');
       const [,id,action,member] = match;
@@ -275,7 +281,7 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
     }
     if (path === '/aws-registrations') {
       method(request,'GET');
-      return json({registrations:await connection.awsOptions(actor,workspace)});
+      return json({registrations:await connection.awsOptions(actor,workspace),externalId:awsSetupExternalId(workspace)});
     }
     if (path === '/connections') {
       method(request,'GET','POST');

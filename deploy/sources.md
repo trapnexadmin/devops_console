@@ -1,5 +1,16 @@
 # Live workspace databases and GitHub Actions
 
+## Set up a database from the workspace
+
+With v0.7A deployed, an owner or admin can choose **Databases → Enroll source**. If pre-registered destinations are available, choose **Set up a new database** to open guided setup. Use a database-native read-only identity. Add the dashboard's public outbound IP to the provider's trusted sources or IP access list.
+
+- For **DigitalOcean PostgreSQL**, use the public database hostname and port from the DigitalOcean cluster details. Paste the cluster CA certificate when it is required for TLS. Enter approved tables and columns one per line, such as `public.orders = id, status`.
+- For **MongoDB Atlas**, enter the Atlas hostname or a `mongodb+srv://` URI without credentials. Use an Atlas username/password database user scoped to the selected database, with read access and index listing for the approved collections. Enter approved collections and fields one per line, such as `orders = _id, status`. OpsDeck authenticates the password user against `admin` and checks the SRV destinations on each new read.
+
+Choose **Test connection**, then re-enter the reader password and select **Verify and save**. Assign **Read** or **Query** under **Source access**. The new targets apply immediately. The guided flow uses public IPv4 provider endpoints. The deployment-owned registry still supports separately approved private endpoints and GitHub Apps.
+
+Apply migration 7 for the release through the existing **publish-only → migrate-existing → deploy-existing** workflow using the scanned image digest. Migration 7 adds an optional column to `opsdeck_connections`. Existing connections and source grants keep working. The existing runtime table grants cover the new column. Subsequent connections require no registry edits or dashboard restart. [AWS migration workflow setup](aws/ssm-migration-setup.md)
+
 The self-hosted workspace at `/` and `/demo` provides **Databases** and **Deployments** in the main sidebar. The deployer registers approved destinations and the owner or admin selects from those targets when enrolling a source. An unset registry shows **Not connected** in those views. **Infrastructure** shows authorized Droplet snapshots.
 
 ## Upgrade from v0.4 A

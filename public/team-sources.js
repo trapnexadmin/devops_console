@@ -1,5 +1,6 @@
 import { canManage, date, esc, snapshotStatus, table } from './team-inventory.js';
 import { inEnvironment } from './team-routes.js';
+import { environmentNames } from './console-ui.js';
 
 const names = {postgresql:'PostgreSQL',mongodb:'MongoDB',github:'GitHub Actions'};
 const github = source => source?.provider === 'github';
@@ -184,7 +185,14 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
   function enrollForm(rotate) {
     clearDetail();
     const targets = catalog.targets.filter(t=> matchesView(t) && !catalog.sources.some(s=>s.targetId===t.id));
-    if (!rotate && !targets.length) { message('No unused targets registered here. The deployer must register a target for this workspace.'); return; }
+    if (!rotate && !targets.length) {
+      if (!isGit) {
+        guidedForm();
+        if (catalog.sources.some(matchesView)) message('Existing connections are available in the database picker.');
+        else if (catalog.targets.some(t => !github(t) && !matchesView(t))) message('Other registered targets are available using the All environments filter.');
+      } else message('No unused GitHub targets are registered for this workspace and environment.');
+      return;
+    }
     const db = !isGit;
     find('[data-editor]').innerHTML = '<form class="team-form" data-enroll="'+(rotate?'rotate':'create')+'"><h4>'+
       (rotate?'Revalidate source':'Enroll a registered target')+'</h4>'+
@@ -192,6 +200,30 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
       (db ? '<label class="team-control">Read-only database password<input type="password" maxlength="1024" name="password" autocomplete="new-password" required></label>' :
         '<p>The server verifies the registered GitHub App installation and selected repository. No personal token is needed.</p>')+
       '<div class="team-actions">'+(!rotate ? '<button class="btn" type="submit" value="test">Test connection</button>' : '')+
+      '<button class="btn primary" type="submit" value="save">Verify and save</button></div></form>';
+    if (!rotate && db) find('[data-editor]').insertAdjacentHTML('beforeend',command('guided','Set up a new database'));
+  }
+  function guidedForm(provider = 'postgresql',previous = {}) {
+    clearDetail();
+    const pg = provider === 'postgresql';
+    const environments = Object.entries(environmentNames).filter(([id])=>id!=='all').map(([id,label])=>
+      option(id,label,id===(previous.environment || (environment==='all'?'staging':environment))));
+    find('[data-editor]').innerHTML = '<form class="team-form" data-guided-source><h4>Set up a read-only database</h4>'+
+      '<label class="team-control">Provider<select name="provider">'+option('postgresql','DigitalOcean PostgreSQL',pg)+
+      option('mongodb','MongoDB Atlas',!pg)+'</select></label>'+
+      '<label class="team-control">Label<input name="label" value="'+esc(previous.label ?? '')+'" maxlength="100" required></label>'+
+      '<label class="team-control">Environment<select name="environment">'+environments.join('')+'</select></label>'+
+      '<label class="team-control">'+(pg?'Public database hostname':'Atlas hostname or SRV URI without credentials')+
+      '<input name="host" maxlength="2048" required></label>'+
+      (pg ? '<label class="team-control">Port<input name="port" type="number" min="1" max="65535" value="25060" required></label>'+
+        '<label class="team-control">DigitalOcean CA certificate<textarea name="ca" rows="3" maxlength="16384" placeholder="Paste the PEM from your cluster connection details"></textarea></label>' : '')+
+      '<label class="team-control">Database name<input name="database" maxlength="63" required></label>'+
+      '<label class="team-control">Read-only username<input name="username" maxlength="128" required></label>'+
+      '<label class="team-control">Read-only password<input name="password" type="password" maxlength="1024" autocomplete="new-password" required></label>'+
+      '<label class="team-control">'+(pg?'Approved tables and columns':'Approved collections and fields')+
+      '<textarea name="approved" rows="4" maxlength="20000" aria-describedby="guided-object-format" required></textarea></label>'+
+      '<p id="guided-object-format">One entry per line in the form <code>'+(pg?'public.orders = id, status':'orders = _id, status')+
+      '</code>.</p><div class="team-actions"><button class="btn" type="submit" value="test">Test connection</button>'+
       '<button class="btn primary" type="submit" value="save">Verify and save</button></div></form>';
   }
   function checkAccess() {
@@ -311,6 +343,11 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
   }
   root.addEventListener('change',e=>{
     if (e.target.matches('[data-picker]')) { clearDetail(); filters = undefined; selectedId=e.target.value; render(); find('[data-picker]')?.focus(); }
+    else if (e.target.matches('[data-guided-source] [name=provider]')) {
+      const {label,environment} = Object.fromEntries(new FormData(e.target.form));
+      guidedForm(e.target.value,{label,environment});
+      find('[name=provider]').focus();
+    }
     else if (e.target.matches('[data-object]')) objectView();
     else if (e.target.matches('[data-auto]')) schedule();
   });
@@ -321,6 +358,7 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
     if (key==='reload') return load();
     if (key==='cancel') { stop(); clearResults(); find('[data-auto]').checked=false; message('Read canceled locally. Server work ends on disconnect or at its deadline.'); }
     if (key==='enroll' || key==='rotate') enrollForm(key==='rotate');
+    if (key==='guided') guidedForm();
     if (key==='access') await checkAccess();
     if (key==='remove' && confirm('Disconnect this source and remove its member grants?')) {
       await work('Disconnect',s=>read(bySource(''),'DELETE',undefined,s),()=>load());
@@ -349,6 +387,27 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
     const data=Object.fromEntries(new FormData(form));
     if (form.matches('[data-jobs]')) return jobs(Number(form.dataset.jobs),Number(data.attempt),1);
     if (form.matches('[data-grant]')) return work('Save access',s=>read(bySource('/access/'+form.dataset.grant),'PUT',data,s),()=>load());
+    if (form.matches('[data-guided-source]')) {
+      const {approved,password,port,ca,...target} = data;
+      const pg = target.provider === 'postgresql';
+      target.objects = [];
+      for (const line of approved.split('\n').map(line=>line.trim()).filter(Boolean)) {
+        const [object,fieldList,...extra] = line.split('=');
+        const parts = object.trim().split('.');
+        if (!fieldList || extra.length || parts.length !== (pg ? 2 : 1)) {
+          message('Use one approved object per line with comma-separated fields.',true);
+          return;
+        }
+        target.objects.push({name:parts.at(-1),...(pg ? {schema:parts[0]} : {}),fields:fieldList.split(',').map(field=>field.trim())});
+      }
+      if (pg) Object.assign(target,{port:Number(port),ca});
+      const test = e.submitter?.value === 'test';
+      form.elements.password.value='';
+      await work('Verify source',s=>read(test?'/setup/test':'/setup','POST',{target,password},s),
+        test ? ()=>message('Connection verified. Re-enter the password to save.') :
+          async r=>{ selectedId=r.id; await load(); message('Source saved. Assign database access under Source access.'); });
+      return;
+    }
     if (!form.matches('[data-enroll]')) return;
     const rotate=form.dataset.enroll==='rotate', test=e.submitter?.value==='test';
     if (form.elements.password) form.elements.password.value='';

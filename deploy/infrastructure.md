@@ -1,5 +1,11 @@
 # Signed-in EC2 and Droplet inventory
 
+## Connect AWS from the workspace
+
+With v0.7A deployed, a workspace owner or admin can open **Infrastructure → Connect AWS** and use **Connect a new EC2 inventory role**. Enter the role ARN, label, region and environment. Use the external ID displayed in the form when configuring the target role trust policy. The OpsDeck workload role requires `sts:AssumeRole` on that ARN. The target role needs `ec2:DescribeInstances` in the selected region. These IAM permissions are set in AWS.
+
+Select **Verify new role and connect**. OpsDeck loads the regional EC2 inventory and saves the verified connection in PostgreSQL. Compare the first result with the AWS console, then use **Member access** to grant a viewer selected instances. The form distinguishes failure to assume the role from a denied EC2 inventory request. Deployers can still supply pre-registered roles using the registry format below.
+
 ## Upgrade from v0.5
 
 Use **publish-only** with the reviewed, merged release SHA. From the scanned image digest, run `node team/admin.mjs migrate` against the OpsDeck control plane as the existing migration owner. Migration 5 keeps existing Droplet connections and connection-wide grants. Standard staging deployments can use `migrate-staging` for their runtime grants. For the existing custom runtime role, run this as the table owner in the same database and schema:

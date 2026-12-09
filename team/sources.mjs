@@ -5,6 +5,7 @@ import { pilotLimits } from './target-registry.mjs';
 import { postgresRead } from './postgres-reader.mjs';
 import { mongoRead } from './mongo-reader.mjs';
 import { githubRead } from './github-history.mjs';
+import { guidedDatabaseTarget } from './guided-connections.mjs';
 
 const readers = [...providerAdmins,...grantRoles];
 const providers = {postgresql:postgresRead,mongodb:mongoRead,github:githubRead};
@@ -27,10 +28,10 @@ function credentials(provider, input) {
   return input.password;
 }
 
-export function sourceActions(store,vault,registry = emptyRegistry,adapters = providers) {
+export function sourceActions(store,vault,registry = emptyRegistry,adapters = providers,controlDatabase) {
   const active = new Set();
   const {targets,limits} = registry;
-  const resolve = row => targets.get(row.workspace_id+'/'+row.target_id);
+  const resolve = row => row.guided_target ?? targets.get(row.workspace_id+'/'+row.target_id);
   const available = row => resolve(row)?.digest === row.target_digest;
   const summary = row => ({
     ...descriptor(row),targetId:row.target_id,revision:row.revision,checkedAt:row.last_checked_at,accessError:row.access_error,
@@ -83,14 +84,16 @@ export function sourceActions(store,vault,registry = emptyRegistry,adapters = pr
     return resolve(row);
   }
 
-  async function enroll(ctx,input,mode,id) {
+  async function enroll(ctx,input,mode,id,guided = false) {
     const replace = mode === 'rotate';
     const old = await within(ctx,providerAdmins,async (db,role) => replace ? lookup(db,ctx,id,role) : null);
-    if (Object.keys(input).some(k => !['password',...(replace ? [] : ['targetId'])].includes(k))) {
+    const fields = ['password',...(replace ? [] : [guided ? 'target' : 'targetId'])];
+    if (Object.keys(input).some(k => !fields.includes(k))) {
       throw new TeamError(400,'Choose an enrolled target; custom destinations are not accepted.');
     }
-    if (!replace && typeof input.targetId !== 'string') throw new TeamError(400,'Choose a registered target.');
-    const target = old ? registered(old) : targets.get(ctx.workspace+'/'+input.targetId);
+    if (!guided && !replace && typeof input.targetId !== 'string') throw new TeamError(400,'Choose a registered target.');
+    const target = guided ? await guidedDatabaseTarget(ctx.workspace,input.target,controlDatabase) :
+      old ? registered(old) : targets.get(ctx.workspace+'/'+input.targetId);
     if (!target) throw new TeamError(404,'Target not registered for this workspace.');
     const secret = credentials(target.provider,input);
     const connection = old ?? {id:randomUUID(),workspace_id:ctx.workspace,provider:target.provider};
@@ -107,10 +110,13 @@ export function sourceActions(store,vault,registry = emptyRegistry,adapters = pr
         await db.query(`UPDATE opsdeck_connections SET ciphertext=$3,key_version=$4,revision=revision+1,last_checked_at=now(),access_error=NULL
           WHERE workspace_id=$1 AND id=$2`,[ctx.workspace,id,sealed.ciphertext,sealed.key_version]);
       } else {
-        await db.query(`INSERT INTO opsdeck_connections
-          (id,workspace_id,provider,label,environment,key_version,ciphertext,target_id,target_digest,last_checked_at,resource_count,resources)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),0,'[]')`,
-        [connection.id,ctx.workspace,target.provider,target.label,target.environment,sealed.key_version,sealed.ciphertext,target.id,target.digest]);
+        const inserted = await db.query(`INSERT INTO opsdeck_connections
+          (id,workspace_id,provider,label,environment,key_version,ciphertext,target_id,target_digest,last_checked_at,resource_count,resources,guided_target)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),0,'[]',$10)
+          ON CONFLICT (workspace_id,target_id) WHERE target_id IS NOT NULL DO NOTHING`,
+        [connection.id,ctx.workspace,target.provider,target.label,target.environment,sealed.key_version,sealed.ciphertext,
+          target.id,target.digest,guided ? target : null]);
+        if (!inserted.rowCount) throw new TeamError(409,'This target is already enrolled. Use the existing connection.');
       }
       await audit(db,ctx.workspace,ctx.actor,'source.'+mode,connection.id,'success',details);
       return {id:connection.id};
@@ -130,7 +136,7 @@ export function sourceActions(store,vault,registry = emptyRegistry,adapters = pr
     list(ctx) {
       return within(ctx,readers,async (db,role) => {
         const manager = providerAdmins.includes(role);
-        const {rows} = await db.query(`SELECT c.id,c.workspace_id,c.provider,c.label,c.environment,c.target_id,c.target_digest,c.revision,c.access_error,
+        const {rows} = await db.query(`SELECT c.id,c.workspace_id,c.provider,c.label,c.environment,c.target_id,c.target_digest,c.guided_target,c.revision,c.access_error,
           c.last_checked_at,${permissions} ${join} ORDER BY c.label,c.id`,[ctx.workspace,manager,ctx.actor]);
         return {sources:rows.filter(row => manager || available(row)).map(summary),
           targets:manager ? [...targets.values()].filter(t => t.workspace === ctx.workspace).map(descriptor) : [],limits};
@@ -138,6 +144,7 @@ export function sourceActions(store,vault,registry = emptyRegistry,adapters = pr
     },
     test:(ctx,input) => enroll(ctx,input,'test'),
     create:(ctx,input) => enroll(ctx,input,'create'),
+    setup:(ctx,input,test) => enroll(ctx,input,test ? 'test' : 'create',undefined,true),
     async rotate(ctx,id,input) {
       const result = await enroll(ctx,input,'rotate',id);
       invalidate(ctx.workspace,id);
